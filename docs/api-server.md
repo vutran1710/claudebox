@@ -166,8 +166,12 @@ first, while rewriting `CLAUDE.md` between turns changed the answer.
 
 That is also why **there is no endpoint for changing a session's system
 prompt**. One would accept the change, store it, pass it on every query, and
-be ignored — reporting success having done nothing. Everything that shapes a
-session is fixed when it is created.
+be ignored — reporting success having done nothing. What a caller needs to
+change mid-conversation goes through `PUT /sessions/{name}/instructions`
+instead, which writes `<dir>/.claude/CLAUDE.md`: re-read every turn like the
+context, and kept apart from it, so replacing one never touches the other.
+Verified against 2.1.326: a session told one codeword there answered with a
+second once the file was rewritten between turns.
 
 Loading knowledge by invoking a skill works too, and costs more: measured at
 four turns to read one file, and the content lands in conversation history

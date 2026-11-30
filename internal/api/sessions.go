@@ -352,3 +352,40 @@ func (s *Server) putSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"skill": skill, "path": path})
 }
+
+// putInstructions replaces what a session is told to follow from its next turn.
+//
+// A file rather than the system prompt: Claude Code fixes the system prompt on
+// a conversation's first request and ignores a changed one on resume, while it
+// re-reads <dir>/.claude/CLAUDE.md every turn. The file is the caller's alone;
+// the context cbx copies at creation lives in <dir>/CLAUDE.md, so neither
+// write disturbs the other. An empty body removes it.
+func (s *Server) putInstructions(w http.ResponseWriter, r *http.Request) {
+	sess := s.headless(w, r.PathValue("name"))
+	if sess == nil {
+		return
+	}
+	content, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path := filepath.Join(sess.Dir, ".claude", "CLAUDE.md")
+	if len(content) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"path": path})
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": path})
+}

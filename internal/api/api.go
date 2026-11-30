@@ -126,6 +126,7 @@ func (s *Server) routes() []route {
 		{Pattern: "POST /sessions/{name}/query", Handler: s.query},
 		{Pattern: "POST /sessions/{name}/command", Handler: s.command},
 		{Pattern: "PUT /sessions/{name}/skills/{skill}", Handler: s.putSkill},
+		{Pattern: "PUT /sessions/{name}/instructions", Handler: s.putInstructions},
 
 		{Pattern: "GET /sessions/{name}/artifacts", Handler: s.listArtifacts},
 		{Pattern: "GET /sessions/{name}/artifacts/{path...}", Handler: s.getArtifact},

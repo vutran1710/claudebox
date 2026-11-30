@@ -193,6 +193,7 @@ func TestEveryOtherRouteRejectsAMissingKey(t *testing.T) {
 		{"POST", "/sessions/x/query"},
 		{"POST", "/sessions/x/command"},
 		{"PUT", "/sessions/x/skills/y"},
+		{"PUT", "/sessions/x/instructions"},
 		{"GET", "/jobs/j_1"},
 		{"DELETE", "/jobs/j_1"},
 	}
@@ -470,6 +471,46 @@ func TestSkillNameIsValidatedNotSanitised(t *testing.T) {
 		if w.Code == http.StatusOK {
 			t.Errorf("skill name %q was accepted", bad)
 		}
+	}
+}
+
+// ---------- instructions ----------
+
+func TestInstructionsAreReplacedBesideTheContextAndRemovedWhenEmpty(t *testing.T) {
+	h := answering(t, answers("s", "hi"))
+	sess := h.headlessSession("in", "uuid-in", 0)
+	context := filepath.Join(sess.Dir, "CLAUDE.md")
+	if err := os.WriteFile(context, []byte("domain knowledge\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sess.Dir, ".claude", "CLAUDE.md")
+
+	cases := []struct {
+		body, want string
+		exists     bool
+	}{
+		{"first\n", "first\n", true},
+		{"second\n", "second\n", true},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		if w := h.do("PUT", "/sessions/in/instructions", c.body); w.Code != http.StatusOK {
+			t.Fatalf("PUT %q: code = %d: %s", c.body, w.Code, w.Body)
+		}
+		got, err := os.ReadFile(path)
+		if exists := err == nil; exists != c.exists || string(got) != c.want {
+			t.Errorf("after PUT %q: exists = %v, content = %q", c.body, exists, got)
+		}
+	}
+	if got, _ := os.ReadFile(context); string(got) != "domain knowledge\n" {
+		t.Errorf("context CLAUDE.md = %q, want it untouched", got)
+	}
+}
+
+func TestInstructionsForAnUnknownSessionAreRefused(t *testing.T) {
+	h := answering(t, answers("s", "hi"))
+	if w := h.do("PUT", "/sessions/nobody/instructions", "x"); w.Code != http.StatusNotFound {
+		t.Errorf("code = %d, want 404", w.Code)
 	}
 }
 

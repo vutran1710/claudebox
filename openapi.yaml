@@ -384,6 +384,36 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Interactive" }
 
+  /sessions/{name}/instructions:
+    parameters:
+      - $ref: "#/components/parameters/SessionName"
+    put:
+      tags: [sessions]
+      summary: Replace what one session follows from its next turn
+      description: |
+        Written to `<dir>/.claude/CLAUDE.md`, which Claude Code re-reads every
+        turn, unlike the system prompt, which it fixes on a conversation's first
+        request. Beside the context copied into `<dir>/CLAUDE.md` at creation,
+        never over it. An empty body removes the file.
+      requestBody:
+        required: true
+        content:
+          text/markdown:
+            schema: { type: string }
+      responses:
+        "200":
+          description: Written, or removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Interactive" }
+
   /sessions/{name}/artifacts:
     parameters:
       - $ref: "#/components/parameters/SessionName"

@@ -166,34 +166,39 @@ func TestGarbageIsAnErrorNotAnEmptyAnswer(t *testing.T) {
 	}
 }
 
-func TestAMissingConversationFallsBackToCreating(t *testing.T) {
-	var seen [][]string
-	c := New().WithRunner(func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
-		seen = append(seen, args)
-		if len(seen) == 1 {
-			return []byte(noConversation + ": abc"), errors.New("exit status 1")
-		}
-		return []byte(realResult), nil
+func TestAConversationTheStoreMisremembersFallsBackToTheOtherFlag(t *testing.T) {
+	cases := []struct {
+		name         string
+		fresh        bool
+		refused      string
+		first, retry string
+	}{
+		// The server can die between finishing a turn and recording that it
+		// happened, leaving a row that believes in a conversation nothing created.
+		{"a resume whose conversation does not exist is retried creating it", false, noConversation + ": abc", "--resume", "--session-id"},
+		// A first turn cancelled mid-run is never counted, yet it wrote its transcript.
+		{"creating a conversation whose id already holds a transcript is retried resuming it", true, "Error: Session ID abc is already in use.", "--session-id", "--resume"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen []string
+			c := New().WithRunner(func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+				seen = append(seen, strings.Join(args, " "))
+				if len(seen) == 1 {
+					return []byte(tc.refused), errors.New("exit status 1")
+				}
+				return []byte(realResult), nil
+			})
 
-	})
+			r, err := c.Query(context.Background(), Request{SessionID: "abc", Prompt: "hi", Fresh: tc.fresh})
 
-	r, err := c.Query(context.Background(), Request{SessionID: "abc", Prompt: "hi"})
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if r.Answer != "BANANA" {
-		t.Errorf("Answer = %q", r.Answer)
-	}
-	if len(seen) != 2 {
-		t.Fatalf("ran %d times, want 2", len(seen))
-	}
-	if !strings.Contains(strings.Join(seen[0], " "), "--resume") {
-		t.Error("first attempt did not try to resume")
-	}
-	// The server can die between finishing a turn and recording that it
-	// happened, leaving a row that believes in a conversation nothing created.
-	if !strings.Contains(strings.Join(seen[1], " "), "--session-id") {
-		t.Error("the retry did not create the conversation")
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if r.Answer != "BANANA" || len(seen) != 2 || !strings.Contains(seen[0], tc.first) || !strings.Contains(seen[1], tc.retry) {
+				t.Errorf("answer %q after %q", r.Answer, seen)
+			}
+		})
 	}
 }
 

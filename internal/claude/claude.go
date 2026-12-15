@@ -165,6 +165,10 @@ func Args(r Request) []string {
 // is plain text on stderr, not JSON, so it can never be mistaken for a result.
 const noConversation = "No conversation found with session ID"
 
+// idInUse is how print mode refuses to create a conversation whose id already
+// has a transcript.
+const idInUse = "is already in use"
+
 // Runner executes claude and returns its combined output. Injected so the API
 // can be tested without Claude installed.
 type Runner func(ctx context.Context, dir string, args []string, env []string) ([]byte, error)
@@ -203,15 +207,16 @@ func shellRun(ctx context.Context, dir string, args []string, env []string) ([]b
 // A request that asks to resume a conversation which does not exist is retried
 // as a fresh one. That is not defensive: the server can die between finishing
 // a turn and recording that it happened, leaving a row that believes in a
-// conversation nothing created.
+// conversation nothing created. The reverse is retried too: a first turn
+// cancelled mid-run is never counted, yet its transcript exists.
 func (c *Client) Query(ctx context.Context, r Request) (*Result, error) {
 	env := make([]string, 0, len(r.Env))
 	for _, name := range slices.Sorted(maps.Keys(r.Env)) {
 		env = append(env, name+"="+r.Env[name])
 	}
 	out, err := c.run(ctx, r.Dir, Args(r), env)
-	if err != nil && !r.Fresh && strings.Contains(string(out), noConversation) {
-		r.Fresh = true
+	if err != nil && (!r.Fresh && strings.Contains(string(out), noConversation) || r.Fresh && strings.Contains(string(out), idInUse)) {
+		r.Fresh = !r.Fresh
 		out, err = c.run(ctx, r.Dir, Args(r), env)
 	}
 	if err != nil {

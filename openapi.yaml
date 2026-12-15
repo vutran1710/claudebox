@@ -530,6 +530,54 @@ paths:
                   deleted: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /jobs/{id}/events:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [jobs]
+      summary: Watch a query as it runs
+      description: |
+        Server-sent events. Every event the turn has produced after
+        `Last-Event-ID` (all of them when absent), then each new one as it
+        happens, then `end` with how the job finished, and the stream closes.
+        A reconnecting client sends the last `id:` it read and misses nothing;
+        events are kept as long as their job.
+
+        | event | data | |
+        |---|---|---|
+        | `text` | `JobEventText` | A piece of the text Claude is writing |
+        | `step` | `JobEventStep` | A tool call Claude has decided on |
+        | `end` | `JobEventEnd` | The job finished; carries no `id:` |
+
+        The answer itself is still read from `GET /jobs/{id}`.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The last event id read; only later events are sent.
+          schema: { type: integer, minimum: 0 }
+        - name: respond_within
+          in: query
+          required: false
+          description: Close the stream after this long even if the job is still running, without `end`. Seconds, or a duration like `5s`.
+          schema: { type: string, example: 5s }
+      responses:
+        "200":
+          description: The event stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: No such job — it may have expired
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -896,3 +944,24 @@ components:
           type: string
           format: date-time
           description: Finished jobs are kept an hour, then swept.
+
+    JobEventText:
+      type: object
+      required: [delta]
+      properties:
+        delta: { type: string, description: Text to append to what came before. }
+
+    JobEventStep:
+      type: object
+      required: [tool, input]
+      properties:
+        tool: { type: string, description: "The tool's name, as Claude Code calls it, e.g. `Read` or `mcp__server__tool`." }
+        input: { type: object, additionalProperties: true }
+
+    JobEventEnd:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [done, failed, cancelled, interrupted]

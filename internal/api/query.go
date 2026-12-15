@@ -279,6 +279,12 @@ func (s *Server) run(w http.ResponseWriter, sess *store.Session, req claude.Requ
 	s.cancels[id] = cancel
 	s.mu.Unlock()
 
+	seq := 0
+	req.OnEvent = func(e claude.Event) {
+		seq++
+		s.Store.AddJobEvent(store.JobEvent{JobID: id, Seq: seq, Kind: e.Kind, Data: string(e.Data)})
+	}
+
 	done := make(chan outcome, 1)
 	go func() {
 		defer s.forget(id)

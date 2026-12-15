@@ -68,6 +68,7 @@ served at `/openapi.yaml`.
 | `POST /sessions` | A headless session: its system prompt, model, effort, knowledge files, env, skills |
 | `POST /sessions/{name}/query` | Ask it; the answer comes back at once or as a job to poll |
 | `GET /jobs/{id}` · `DELETE /jobs/{id}` | A query's outcome; cancel one still running |
+| `GET /jobs/{id}/events` | Watch a query as it runs: its text and tool calls, as server-sent events |
 | `GET /sessions/{name}/artifacts/{path}` | A file the query declared it would write |
 | `POST /sessions/{name}/command` | A slash command from the box's allowlist (`/compact`, `/model`…) |
 | `GET` · `PUT /commands` | That allowlist |

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,6 +80,79 @@ func waitParam(raw string) (time.Duration, error) {
 		return 0, err
 	}
 	return window(&rw)
+}
+
+// jobEvents streams a job's events as server-sent events: everything after
+// Last-Event-ID, then each new one as the turn produces it, then `end` with
+// how the job finished. respond_within, when given, closes the stream after
+// that long whether or not the job has ended, for a caller that reads in turns.
+func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	deadline := time.Time{}
+	if raw := r.URL.Query().Get("respond_within"); raw != "" {
+		wait, err := waitParam(raw)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		deadline = s.now().Add(wait)
+	}
+	after := 0
+	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			fail(w, http.StatusBadRequest, fmt.Sprintf("Last-Event-ID %q is not an event id", raw))
+			return
+		}
+		after = n
+	}
+	job, err := s.Store.JobByID(id)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if job == nil {
+		fail(w, http.StatusNotFound, fmt.Sprintf("no job %q — it may have expired", id))
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	// A proxy that buffers would hold every event until the stream closed.
+	w.Header().Set("X-Accel-Buffering", "no")
+	// A stream lasts as long as its turn, which the server's WriteTimeout,
+	// sized for one response, does not.
+	rc := http.NewResponseController(w)
+	rc.SetWriteDeadline(time.Time{})
+	for {
+		// The job before its events: a turn records every event before it
+		// finishes, so a finished job read first has nothing left to miss.
+		job, err := s.Store.JobByID(id)
+		if err != nil || job == nil {
+			return
+		}
+		events, err := s.Store.JobEvents(id, after)
+		if err != nil {
+			return
+		}
+		for _, e := range events {
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Kind, e.Data)
+			after = e.Seq
+		}
+		if job.Status != store.Running {
+			end, _ := json.Marshal(map[string]string{"status": job.Status})
+			fmt.Fprintf(w, "event: end\ndata: %s\n\n", end)
+		}
+		rc.Flush()
+		if job.Status != store.Running || !deadline.IsZero() && !s.now().Before(deadline) {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(pollInterval):
+		}
+	}
 }
 
 // deleteJob means "I am done with this", in both states a job can be in.

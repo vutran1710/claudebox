@@ -101,6 +101,7 @@ DELETE /sessions/{name}                  forget it
 POST   /sessions/{name}/query            {prompt, respond_within, env?}
                                           → 200 | 202 job
 GET    /jobs/{id}?respond_within=        poll, or long-poll, a query in flight
+GET    /jobs/{id}/events                 watch a query as it runs (server-sent events)
 DELETE /jobs/{id}                        cancel a running query, or discard a result
 
 POST   /sessions/{name}/command          {command, respond_within?} → declared
@@ -327,6 +328,24 @@ for a read:
 GET /jobs/j_01H...?respond_within=60s    → waits up to 60s for it to finish
 GET /jobs/j_01H...                       → answers immediately
 ```
+
+A job can also be watched as it runs. `GET /jobs/{id}/events` is a stream of
+server-sent events: `text` for each piece of text Claude writes, `step` for each
+tool call it decides on, then `end` with how the job finished. Every event is
+kept with its job, so a client that connects late, or reconnects with the last
+`Last-Event-ID` it read, is sent what it missed first. `respond_within` closes the
+stream early, for a caller that reads in turns rather than holding a connection:
+
+```
+GET /jobs/j_01H.../events                       → id: 1 / event: text / data: {"delta":"Reading"} … event: end
+GET /jobs/j_01H.../events  Last-Event-ID: 41    → only events after 41
+GET /jobs/j_01H.../events?respond_within=2s     → what arrives in 2s, then the stream closes
+```
+
+Claude runs with `--output-format stream-json --verbose --include-partial-messages`
+for this; its last line is the same result object `--output-format json` prints,
+so the answer is read exactly as before. Thinking and partial tool input are not
+events.
 
 **Implementation note, because this is where it will break:** the server's own
 `WriteTimeout` must exceed the maximum `respond_within` it accepts, or the
@@ -994,7 +1013,8 @@ with the implementation.
 | `TestJobPollReturnsRunningThenDone` | status transitions without long-polling |
 | `TestJobLongPollWaitsForCompletion` | `?respond_within=` on `GET /jobs/{id}` |
 | `TestDeletingARunningJobCancelsIt` | child is signalled; status becomes `cancelled` |
-| `TestDeletingAFinishedJobDiscardsIt` | subsequent `GET` → `404` |
+| `TestDeletingAFinishedJobDiscardsIt` | subsequent `GET`, and its events, → `404` |
+| `TestJobEventsStream` | rows: events arrive while the turn runs, then `end`; `Last-Event-ID` replays only later ones; a finished job replays all; `respond_within` closes with no `end`; a cancelled job ends `cancelled`; unknown → `404` |
 
 ### `internal/api` — the command spec (unit)
 

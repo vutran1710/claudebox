@@ -20,7 +20,7 @@ import (
 
 // stalling returns a runner that blocks until release is closed, then answers.
 func stalling(sessionID, answer string, release <-chan struct{}) claude.Runner {
-	return func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+	return func(ctx context.Context, _ string, _ []string, _ []string, _ func([]byte)) ([]byte, error) {
 		select {
 		case <-release:
 			return []byte(result(sessionID, answer, 1)), nil
@@ -254,6 +254,9 @@ func TestDeletingAFinishedJobDiscardsIt(t *testing.T) {
 	if w := h.do("GET", "/jobs/"+id, nil); w.Code != http.StatusNotFound {
 		t.Errorf("code = %d, want 404 after discarding", w.Code)
 	}
+	if w := h.do("GET", "/jobs/"+id+"/events", nil); w.Code != http.StatusNotFound {
+		t.Errorf("events code = %d, want 404 after discarding", w.Code)
+	}
 }
 
 func TestDeletingAnAbsentJobSucceeds(t *testing.T) {
@@ -283,7 +286,7 @@ func TestDeletingASessionCancelsItsQuery(t *testing.T) {
 
 func TestTheFirstQueryCreatesTheConversation(t *testing.T) {
 	var seen []string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Split(strings.Join(args, " "), " ")
 		return []byte(result("uuid-new", "hi", 1)), nil
 
@@ -311,7 +314,7 @@ func TestATurnThatReachedTheModelAdvancesTurns(t *testing.T) {
 func TestALocallyHandledTurnDoesNotAdvanceTurns(t *testing.T) {
 	// turns 0 and an empty answer: handled locally, no conversation created.
 	// Counting it would make the next query resume one that is not there.
-	h := answering(t, func(context.Context, string, []string, []string) ([]byte, error) {
+	h := answering(t, func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
 		return []byte(result("uuid-q", "", 0)), nil
 
 	})
@@ -327,7 +330,7 @@ func TestALocallyHandledTurnDoesNotAdvanceTurns(t *testing.T) {
 func TestAForkedSessionIdIsReportedNotSwallowed(t *testing.T) {
 	// Measured: a locally-handled command reports success while forking a new
 	// conversation id, having done nothing to the one asked for.
-	h := answering(t, func(context.Context, string, []string, []string) ([]byte, error) {
+	h := answering(t, func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
 		return []byte(result("918dc472-somewhere-else", "", 0)), nil
 
 	})
@@ -381,7 +384,7 @@ func TestRequiresArgsIsEnforcedOverHTTP(t *testing.T) {
 
 func TestClearRotatesTheConversationInsteadOfForwarding(t *testing.T) {
 	ran := false
-	h := answering(t, func(context.Context, string, []string, []string) ([]byte, error) {
+	h := answering(t, func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
 		ran = true
 		return []byte(result("forked", "", 0)), nil
 
@@ -447,7 +450,7 @@ func TestTheShippedSpecAllowsClearByRotation(t *testing.T) {
 
 func TestAQuerysEffortOverridesTheSessions(t *testing.T) {
 	var seen string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Join(args, " ")
 		return []byte(result("uuid-e", "ok", 1)), nil
 
@@ -469,7 +472,7 @@ func TestAQuerysEffortOverridesTheSessions(t *testing.T) {
 
 func TestAnOmittedEffortKeepsTheSessions(t *testing.T) {
 	var seen string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Join(args, " ")
 		return []byte(result("uuid-k", "ok", 1)), nil
 
@@ -488,7 +491,7 @@ func TestAnOmittedEffortKeepsTheSessions(t *testing.T) {
 
 func TestAQuerysBadEffortIsRefusedBeforeTheTurnRuns(t *testing.T) {
 	invoked := false
-	h := answering(t, func(_ context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, _ []string, _ []string, _ func([]byte)) ([]byte, error) {
 		invoked = true
 		return []byte(result("uuid-b", "ok", 1)), nil
 
@@ -511,7 +514,7 @@ func TestAQuerysBadEffortIsRefusedBeforeTheTurnRuns(t *testing.T) {
 
 func TestASlashCommandStillTakesTheSessionsEffort(t *testing.T) {
 	var seen, convo string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Join(args, " ")
 		// Echo the session's own conversation, or the command is reported as
 		// having run against a different one.

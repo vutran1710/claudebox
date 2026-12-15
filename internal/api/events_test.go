@@ -7,9 +7,11 @@ package api
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,10 +42,12 @@ func narrating(release <-chan struct{}) func(context.Context, string, []string, 
 }
 
 // frames reads server-sent events until the stream closes, as "<id> <event>"
-// or "end <status>". after, when set, runs once the first frame has arrived.
-func frames(t *testing.T, resp *http.Response, after func()) []string {
+// or "end <status>", with each event's `at`. after, when set, runs once the
+// first frame has arrived.
+func frames(t *testing.T, resp *http.Response, after func()) ([]string, []int64) {
 	t.Helper()
 	var got []string
+	var ats []int64
 	var id, event string
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
@@ -57,12 +61,15 @@ func frames(t *testing.T, resp *http.Response, after func()) []string {
 			got = append(got, "end "+strings.Trim(strings.TrimPrefix(line, `data: {"status":`), `"}`))
 		case strings.HasPrefix(line, "data: "):
 			got = append(got, id+" "+event)
+			var stamped struct{ At int64 }
+			json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &stamped)
+			ats = append(ats, stamped.At)
 		case line == "" && after != nil && len(got) == 1:
 			after()
 			after = nil
 		}
 	}
-	return got
+	return got, ats
 }
 
 func TestJobEventsStream(t *testing.T) {
@@ -147,8 +154,12 @@ func TestJobEventsStream(t *testing.T) {
 			if tc.during {
 				during = act
 			}
-			if got := frames(t, resp, during); strings.Join(got, ", ") != strings.Join(tc.want, ", ") {
+			got, ats := frames(t, resp, during)
+			if strings.Join(got, ", ") != strings.Join(tc.want, ", ") {
 				t.Errorf("frames %q, want %q", got, tc.want)
+			}
+			if tc.during && !slices.IsSorted(ats) || slices.Contains(ats, 0) {
+				t.Errorf("event times %v are missing or go backwards", ats)
 			}
 		})
 	}

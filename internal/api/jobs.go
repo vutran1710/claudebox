@@ -141,7 +141,8 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, e := range events {
-			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Kind, e.Data)
+			// Its time goes into the data, so a watcher can order it among what it learns elsewhere.
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: {\"at\":%d,%s\n\n", e.Seq, e.Kind, e.At.UnixMilli(), strings.TrimPrefix(e.Data, "{"))
 			after = e.Seq
 		}
 		if job.Status != store.Running {

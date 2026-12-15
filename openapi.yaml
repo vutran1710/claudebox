@@ -952,14 +952,16 @@ components:
 
     JobEventText:
       type: object
-      required: [delta]
+      required: [at, delta]
       properties:
+        at: { type: integer, format: int64, description: When the turn produced it, in epoch milliseconds. }
         delta: { type: string, description: Text to append to what came before. }
 
     JobEventStep:
       type: object
-      required: [tool, input]
+      required: [at, tool, input]
       properties:
+        at: { type: integer, format: int64, description: When the turn produced it, in epoch milliseconds. }
         tool: { type: string, description: "The tool's name, as Claude Code calls it, e.g. `Read` or `mcp__server__tool`." }
         input: { type: object, additionalProperties: true }
 

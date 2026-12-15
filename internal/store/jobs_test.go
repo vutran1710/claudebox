@@ -123,7 +123,7 @@ func TestJobEventsReadAfterASeq(t *testing.T) {
 	now := at("2026-01-01T12:00:00Z")
 	s := jobStore(t, func() time.Time { return now })
 	for seq := 1; seq <= 3; seq++ {
-		s.AddJobEvent(JobEvent{JobID: "j1", Seq: seq, Kind: "text", Data: fmt.Sprintf(`{"delta":"%d"}`, seq)})
+		s.AddJobEvent(JobEvent{JobID: "j1", Seq: seq, Kind: "text", Data: fmt.Sprintf(`{"delta":"%d"}`, seq), At: now.Add(time.Duration(seq) * time.Second)})
 	}
 	s.AddJobEvent(JobEvent{JobID: "j2", Seq: 4, Kind: "text", Data: `{"delta":"other"}`})
 
@@ -143,6 +143,9 @@ func TestJobEventsReadAfterASeq(t *testing.T) {
 		var seqs []string
 		for _, e := range events {
 			seqs = append(seqs, fmt.Sprint(e.Seq))
+			if want := now.Add(time.Duration(e.Seq) * time.Second); !e.At.Equal(want) {
+				t.Errorf("event %d at %v, want %v", e.Seq, e.At, want)
+			}
 		}
 		if strings.Join(seqs, " ") != tc.seqs {
 			t.Errorf("after %d: seqs %q, want %q", tc.after, seqs, tc.seqs)

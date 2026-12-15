@@ -83,6 +83,10 @@ func migrate(db *sql.DB) error {
 	)`); err != nil {
 		return fmt.Errorf("create job events: %w", err)
 	}
+	if _, err := db.Exec(`ALTER TABLE job_events ADD COLUMN at INTEGER NOT NULL DEFAULT 0`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name") {
+		return fmt.Errorf("migrate job events: %w", err)
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS artifacts (
 		session_name TEXT    NOT NULL,
 		path         TEXT    NOT NULL,
@@ -186,19 +190,21 @@ func (s *Store) DeleteJob(id string) error {
 	return nil
 }
 
-// JobEvent is one event of a running turn. Seq counts from 1 within its job.
+// JobEvent is one event of a running turn. Seq counts from 1 within its job;
+// At is when the turn produced it.
 type JobEvent struct {
 	JobID string
 	Seq   int
 	Kind  string
 	Data  string
+	At    time.Time
 }
 
 // AddJobEvent records an event. Its seq is the caller's: a job's events come
 // from the one goroutine running it.
 func (s *Store) AddJobEvent(e JobEvent) error {
-	if _, err := s.db.Exec(`INSERT INTO job_events (job_id, seq, kind, data) VALUES (?,?,?,?)`,
-		e.JobID, e.Seq, e.Kind, e.Data); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO job_events (job_id, seq, kind, data, at) VALUES (?,?,?,?,?)`,
+		e.JobID, e.Seq, e.Kind, e.Data, e.At.UnixMilli()); err != nil {
 		return fmt.Errorf("record event %d of job %q: %w", e.Seq, e.JobID, err)
 	}
 	return nil
@@ -206,7 +212,7 @@ func (s *Store) AddJobEvent(e JobEvent) error {
 
 // JobEvents returns a job's events after seq, in order.
 func (s *Store) JobEvents(id string, after int) ([]JobEvent, error) {
-	rows, err := s.db.Query(`SELECT job_id, seq, kind, data FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq`, id, after)
+	rows, err := s.db.Query(`SELECT job_id, seq, kind, data, at FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq`, id, after)
 	if err != nil {
 		return nil, fmt.Errorf("read events of job %q: %w", id, err)
 	}
@@ -214,9 +220,11 @@ func (s *Store) JobEvents(id string, after int) ([]JobEvent, error) {
 	var events []JobEvent
 	for rows.Next() {
 		var e JobEvent
-		if err := rows.Scan(&e.JobID, &e.Seq, &e.Kind, &e.Data); err != nil {
+		var at int64
+		if err := rows.Scan(&e.JobID, &e.Seq, &e.Kind, &e.Data, &at); err != nil {
 			return nil, fmt.Errorf("read events of job %q: %w", id, err)
 		}
+		e.At = time.UnixMilli(at)
 		events = append(events, e)
 	}
 	return events, rows.Err()

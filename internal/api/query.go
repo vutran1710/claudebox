@@ -282,7 +282,7 @@ func (s *Server) run(w http.ResponseWriter, sess *store.Session, req claude.Requ
 	seq := 0
 	req.OnEvent = func(e claude.Event) {
 		seq++
-		s.Store.AddJobEvent(store.JobEvent{JobID: id, Seq: seq, Kind: e.Kind, Data: string(e.Data)})
+		s.Store.AddJobEvent(store.JobEvent{JobID: id, Seq: seq, Kind: e.Kind, Data: string(e.Data), At: s.now()})
 	}
 
 	done := make(chan outcome, 1)

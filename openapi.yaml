@@ -559,6 +559,11 @@ paths:
           required: false
           description: The last event id read; only later events are sent.
           schema: { type: integer, minimum: 0 }
+        - name: after
+          in: query
+          required: false
+          description: The same as `Last-Event-ID`, for a client that cannot set a header; the header wins when both are sent.
+          schema: { type: integer, minimum: 0 }
         - name: respond_within
           in: query
           required: false

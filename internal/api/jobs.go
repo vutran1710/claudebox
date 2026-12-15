@@ -83,7 +83,7 @@ func waitParam(raw string) (time.Duration, error) {
 }
 
 // jobEvents streams a job's events as server-sent events: everything after
-// Last-Event-ID, then each new one as the turn produces it, then `end` with
+// Last-Event-ID (or ?after=), then each new one as the turn produces it, then `end` with
 // how the job finished. respond_within, when given, closes the stream after
 // that long whether or not the job has ended, for a caller that reads in turns.
 func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +98,12 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
 		deadline = s.now().Add(wait)
 	}
 	after := 0
-	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
+	// ?after= is the same as the header, for a client that cannot set one.
+	raw := r.Header.Get("Last-Event-ID")
+	if raw == "" {
+		raw = r.URL.Query().Get("after")
+	}
+	if raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
 			fail(w, http.StatusBadRequest, fmt.Sprintf("Last-Event-ID %q is not an event id", raw))

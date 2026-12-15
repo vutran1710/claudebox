@@ -82,6 +82,8 @@ func TestJobEventsStream(t *testing.T) {
 			want: []string{"1 text", "2 step", "3 text", "end done"}},
 		{name: "Last-Event-ID replays only what came after it", act: "release", lastID: "2", code: 200,
 			want: []string{"3 text", "end done"}},
+		{name: "?after= replays only what came after it, for a client that cannot set the header", act: "release", query: "?after=2", code: 200,
+			want: []string{"3 text", "end done"}},
 		{name: "a finished job replays every event, then how it ended", act: "release", code: 200,
 			want: []string{"1 text", "2 step", "3 text", "end done"}},
 		{name: "respond_within closes a running job's stream with no end", query: "?respond_within=1s", code: 200,

@@ -14,9 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -274,30 +272,16 @@ type printed struct {
 	DurationMS int    `json:"duration_ms"`
 }
 
-// Parse reads print mode's JSON result.
-//
-// The result is the last object printed, not the only one: Claude announces the model it
-// resolved in an object of its own before answering, and a decode of the whole buffer fails
-// on the second top-level value. Taking the last one costs nothing when there is only one.
+// Parse reads print mode's JSON result: the last object printed. Claude prints
+// others before it, and stderr shares the pipe, so any line that is not an
+// object is skipped rather than failing the turn.
 func Parse(out []byte) (*Result, error) {
-	// Claude may also print warnings before the first object; decode from the first
-	// brace rather than failing on them.
-	body := out
-	if i := indexBrace(body); i > 0 {
-		body = body[i:]
-	}
 	var raw *printed
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	for {
+	for _, line := range bytes.Split(out, []byte("\n")) {
 		var next printed
-		err := decoder.Decode(&next)
-		if errors.Is(err, io.EOF) {
-			break
+		if json.Unmarshal(line, &next) == nil {
+			raw = &next
 		}
-		if err != nil {
-			return nil, fmt.Errorf("parse claude output: %w: %s", err, trim(string(out)))
-		}
-		raw = &next
 	}
 	if raw == nil {
 		return nil, fmt.Errorf("parse claude output: no JSON object in: %s", trim(string(out)))
@@ -309,15 +293,6 @@ func Parse(out []byte) (*Result, error) {
 		IsError:    raw.IsError,
 		DurationMS: raw.DurationMS,
 	}, nil
-}
-
-func indexBrace(b []byte) int {
-	for i, c := range b {
-		if c == '{' {
-			return i
-		}
-	}
-	return -1
 }
 
 func trim(s string) string {

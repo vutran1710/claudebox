@@ -95,6 +95,7 @@ func captured(t *testing.T) []byte {
 
 func TestParse(t *testing.T) {
 	banana := &Result{Answer: "BANANA", SessionID: "11111111-1111-1111-1111-111111111111", Turns: 1, DurationMS: 2100}
+	stream := &Result{Answer: "The content of a.txt is just one line: `hello`.", SessionID: "3404cd0c-f9de-41cc-80d7-9d9164a5582c", Turns: 2, DurationMS: 2982}
 	for _, tc := range []struct {
 		name string
 		out  []byte
@@ -105,7 +106,10 @@ func TestParse(t *testing.T) {
 		// Claude announces the model it resolved first, so print mode can emit two
 		// top-level objects; the result is the last.
 		{"a model announcement first", []byte(`{"model":"claude-sonnet-5-5","query_source":"sdk"}` + "\n" + realResult), banana},
-		{"a whole stream", captured(t), &Result{Answer: "The content of a.txt is just one line: `hello`.", SessionID: "3404cd0c-f9de-41cc-80d7-9d9164a5582c", Turns: 2, DurationMS: 2982}},
+		{"a whole stream", captured(t), stream},
+		// stderr shares the pipe, so a line of it can land anywhere in the stream.
+		{"a stray line mid-stream", bytes.Replace(captured(t), []byte("\n"), []byte("\nclaude: something on stderr\n"), 1), stream},
+		{"a stray line after the result", []byte(realResult + "\ncleanup notice on stderr\n"), banana},
 		// A locally handled command spends no tokens and forks a new id while
 		// reporting success; deciding what that means is the caller's job.
 		{"a locally handled command", []byte(`{"is_error":false,"num_turns":0,"duration_api_ms":0,"session_id":"918dc472-621c-464f-8d7f-2ceec3b10615","subtype":"success","result":"","type":"result","duration_ms":21}`),

@@ -106,7 +106,7 @@ func TestTurns(t *testing.T) {
 	}
 	for _, c := range cases {
 		var argv string
-		h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
+		h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _, _ func([]byte)) ([]byte, error) {
 			argv = strings.Join(args, " ")
 			return []byte(c.reply), nil
 		})

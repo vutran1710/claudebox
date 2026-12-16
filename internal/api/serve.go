@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,6 +50,10 @@ func (s *Server) Serve(ctx context.Context, opts Options) error {
 		return err
 	}
 	fmt.Fprintf(opts.Out, "workspace\t%s\n", root)
+	if v, err := exec.Command("claude", "--version").Output(); err == nil {
+		s.ClaudeVersion = strings.TrimSpace(string(v))
+	}
+	fmt.Fprintf(opts.Out, "claude\t%s\n", s.ClaudeVersion)
 
 	// A box provisioned before keys were listed has a value in its state
 	// directory that callers are already using. Adopting it means an upgrade

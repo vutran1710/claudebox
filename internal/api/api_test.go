@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,9 +53,23 @@ var (
 
 type harness struct {
 	*Server
-	t   *testing.T
-	dir string
+	t       *testing.T
+	dir     string
+	journal *journal
 }
+
+// journal is what the server logged, readable while a job still writes to it.
+type journal struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (j *journal) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.buf.Write(p)
+}
+func (j *journal) String() string { j.mu.Lock(); defer j.mu.Unlock(); return j.buf.String() }
 
 // answering builds a server whose Claude returns whatever run says.
 func answering(t *testing.T, run claude.Runner) *harness {
@@ -74,20 +89,23 @@ func answering(t *testing.T, run claude.Runner) *harness {
 	}
 	var n atomic.Int64
 	home := t.TempDir()
+	logged := &journal{}
 	s := &Server{
-		Store:      st,
-		Claude:     claude.New().WithRunner(run),
-		Tmux:       tmux.New().WithRunner(func(string) (string, error) { return "", fmt.Errorf("no tmux") }),
-		ConfigPath: configPath,
-		EnvarsPath: filepath.Join(t.TempDir(), "envars.yaml"),
-		Home:       home,
-		JobTTL:     time.Hour,
-		Version:    "test",
-		now:        time.Now,
-		newID:      func() string { return fmt.Sprintf("j_%d", n.Add(1)) },
-		cancels:    map[string]context.CancelFunc{},
+		Log:           slog.New(slog.NewTextHandler(logged, nil)),
+		ClaudeVersion: "test-claude",
+		Store:         st,
+		Claude:        claude.New().WithRunner(run),
+		Tmux:          tmux.New().WithRunner(func(string) (string, error) { return "", fmt.Errorf("no tmux") }),
+		ConfigPath:    configPath,
+		EnvarsPath:    filepath.Join(t.TempDir(), "envars.yaml"),
+		Home:          home,
+		JobTTL:        time.Hour,
+		Version:       "test",
+		now:           time.Now,
+		newID:         func() string { return fmt.Sprintf("j_%d", n.Add(1)) },
+		cancels:       map[string]context.CancelFunc{},
 	}
-	return &harness{Server: s, t: t, dir: home}
+	return &harness{Server: s, t: t, dir: home, journal: logged}
 }
 
 // writeFiles writes each body at its path under root.
@@ -196,7 +214,7 @@ func (h *harness) headlessSession(name, sessionID string, turns int) store.Sessi
 }
 
 func answers(sessionID, answer string) claude.Runner {
-	return func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
+	return func(context.Context, string, []string, []string, func([]byte), func([]byte)) ([]byte, error) {
 		return []byte(result(sessionID, answer, 1)), nil
 	}
 }
@@ -206,7 +224,7 @@ type claudeCalls struct{ argv, env [][]string }
 
 // echo answers as the conversation the argv names.
 func (c *claudeCalls) echo(answer string) claude.Runner {
-	return func(_ context.Context, _ string, args, env []string, _ func([]byte)) ([]byte, error) {
+	return func(_ context.Context, _ string, args, env []string, _, _ func([]byte)) ([]byte, error) {
 		c.argv, c.env = append(c.argv, args), append(c.env, env)
 		id := ""
 		for i, a := range args {
@@ -222,7 +240,7 @@ func (c *claudeCalls) echo(answer string) claude.Runner {
 // really stalls rather than a clock being faked: the behaviour is a race between a query and a deadline.
 func stalled(t *testing.T, answer string) (*harness, func()) {
 	ch := make(chan struct{})
-	h := answering(t, func(ctx context.Context, _ string, _ []string, _ []string, _ func([]byte)) ([]byte, error) {
+	h := answering(t, func(ctx context.Context, _ string, _ []string, _ []string, _, _ func([]byte)) ([]byte, error) {
 		select {
 		case <-ch:
 			return []byte(result("uuid-q", answer, 1)), nil

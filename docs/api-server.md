@@ -331,21 +331,43 @@ GET /jobs/j_01H...                       → answers immediately
 
 A job can also be watched as it runs. `GET /jobs/{id}/events` is a stream of
 server-sent events: `text` for each piece of text Claude writes, `step` for each
-tool call it decides on, then `end` with how the job finished. Every event is
-kept with its job, so a client that connects late, or reconnects with the last
-`Last-Event-ID` it read, is sent what it missed first. `respond_within` closes the
-stream early, for a caller that reads in turns rather than holding a connection:
+tool call it decides on, then `end` with how the job finished. Each `text` and
+`step` carries an `id`, which counts from 1 within its job, and `at`, when the turn
+produced it in epoch milliseconds, so a watcher can order it among what it learns
+elsewhere.
 
 ```
-GET /jobs/j_01H.../events                       → id: 1 / event: text / data: {"delta":"Reading"} … event: end
+id: 1
+event: text
+data: {"at":1797351152792,"delta":"Checking the alarms"}
+
+id: 2
+event: step
+data: {"at":1797351153104,"tool":"mcp__api__alert_history","input":{"start":"2026-12-07T00:00:00Z"}}
+
+event: end
+data: {"status":"done"}
+```
+
+Every event is kept with its job, so a client that connects late, or reconnects
+with the last id it read, is sent what it missed first. The id goes in
+`Last-Event-ID`, as browsers' `EventSource` sends it, or in `?after=` for a client
+that cannot set a header. `respond_within` closes the stream early, for a caller
+that reads in turns rather than holding a connection:
+
+```
+GET /jobs/j_01H.../events                       → every event so far, each new one as it comes, then end
 GET /jobs/j_01H.../events  Last-Event-ID: 41    → only events after 41
-GET /jobs/j_01H.../events?respond_within=2s     → what arrives in 2s, then the stream closes
+GET /jobs/j_01H.../events?after=41              → the same, without the header
+GET /jobs/j_01H.../events?respond_within=2s     → what arrives in 2s, then the stream closes, with no end
+GET /jobs/j_nope/events                         → 404
 ```
 
 Claude runs with `--output-format stream-json --verbose --include-partial-messages`
 for this; its last line is the same result object `--output-format json` prints,
-so the answer is read exactly as before. Thinking and partial tool input are not
-events.
+so the answer is read exactly as before, from `GET /jobs/{id}`. Thinking and
+partial tool input are not events. A stream lasts as long as its job, so it lifts
+the server's `WriteTimeout`, which is sized for one response.
 
 **Implementation note, because this is where it will break:** the server's own
 `WriteTimeout` must exceed the maximum `respond_within` it accepts, or the
@@ -1014,7 +1036,7 @@ with the implementation.
 | `TestJobLongPollWaitsForCompletion` | `?respond_within=` on `GET /jobs/{id}` |
 | `TestDeletingARunningJobCancelsIt` | child is signalled; status becomes `cancelled` |
 | `TestDeletingAFinishedJobDiscardsIt` | subsequent `GET`, and its events, → `404` |
-| `TestJobEventsStream` | rows: events arrive while the turn runs, then `end`; `Last-Event-ID` replays only later ones; a finished job replays all; `respond_within` closes with no `end`; a cancelled job ends `cancelled`; unknown → `404` |
+| `TestJobEventsStream` | rows: events arrive while the turn runs, each with a rising `at`, then `end`; `Last-Event-ID` and `?after=` replay only later ones; a finished job replays all; `respond_within` closes with no `end`; a cancelled job ends `cancelled`; unknown → `404` |
 
 ### `internal/api` — the command spec (unit)
 

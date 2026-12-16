@@ -51,6 +51,26 @@ box and set up by `cbx-setuptool` from your laptop.
 6. **Close the laptop.** The box is always on, so your sessions keep running and stay
    reachable from your phone.
 
+## Key features
+
+- **An HTTP API over your own Claude Code.** Headless sessions with their own system
+  prompt, model, effort, knowledge files and skills; a question answers at once or
+  hands back a job.
+- **Watch a query as it runs.** `GET /jobs/{id}/events` streams what Claude writes
+  and each tool it calls as server-sent events, with replay for a client that
+  reconnects.
+- **Jobs you control.** Long-poll a job for its answer, or cancel it mid-turn; the
+  conversation resumes cleanly after.
+- **Files as results.** A query declares the files it will write; only those can be
+  fetched, for a limited time.
+- **Keys with roles.** Each key's role decides the files its sessions are refused
+  and the environment a caller may set; values reach tools as environment, never
+  the prompt.
+- **Phone access through Remote Control.** Interactive sessions run in tmux on the
+  box and open in the official Claude app.
+- **One-command setup.** `cbx-setuptool` provisions any Ubuntu machine over SSH, with
+  the API and a Cloudflare tunnel on request.
+
 ## Quick start
 
 ```bash

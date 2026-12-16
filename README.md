@@ -39,6 +39,6 @@ ssh <ip> cbx new master                         # open the URL it prints on your
 
 - [docs/guide.md](docs/guide.md): set up a box, run sessions, drive the HTTP API
 - [openapi.yaml](openapi.yaml): the API contract, also served by the box
-- [docs/api-server.md](docs/api-server.md): how the API server works, and why
+- [docs/api-server.md](docs/api-server.md): how the API server works
 - [docs/two-binaries.md](docs/two-binaries.md): why a laptop tool and a box tool
 - [docs/decision-log.md](docs/decision-log.md): choices made, and what would make each wrong

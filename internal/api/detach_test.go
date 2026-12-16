@@ -14,65 +14,29 @@ import (
 // does with a lock when a process dies. These drive real processes.
 
 func TestLock(t *testing.T) {
-	cases := []struct {
-		name  string
-		check func(t *testing.T, path string)
-	}{
-		{"the lock is held while running", func(t *testing.T, path string) {
-			lock, err := AcquireLock(path)
-			if err != nil {
-				t.Fatalf("AcquireLock: %v", err)
-			}
-			defer lock.Release()
-
-			if _, err := AcquireLock(path); err != ErrAlreadyRunning {
-				t.Fatalf("second AcquireLock = %v, want ErrAlreadyRunning", err)
-			}
-		}},
-		{"the lock is free again after release", func(t *testing.T, path string) {
-			lock, err := AcquireLock(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lock.Release()
-
-			again, err := AcquireLock(path)
-			if err != nil {
-				t.Fatalf("lock not released: %v", err)
-			}
-			again.Release()
-		}},
-		{"the lock records the pid", func(t *testing.T, path string) {
-			lock, err := AcquireLock(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lock.Release()
-
-			pid, running := RunningPID(path)
-			if !running {
-				t.Fatal("RunningPID says nothing is running while the lock is held")
-			}
-			if pid != os.Getpid() {
-				t.Errorf("pid = %d, want %d", pid, os.Getpid())
-			}
-		}},
-		{"running pid is false when nothing holds it", func(t *testing.T, path string) {
-			if _, running := RunningPID(path); running {
-				t.Error("reported a running server with no lock file at all")
-			}
-			lock, _ := AcquireLock(path)
-			lock.Release()
-			if _, running := RunningPID(path); running {
-				t.Error("reported a running server from a released lock file")
-			}
-		}},
+	path := filepath.Join(t.TempDir(), "serve.lock")
+	if _, running := RunningPID(path); running {
+		t.Error("reported a running server with no lock file at all")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.check(t, filepath.Join(t.TempDir(), "serve.lock"))
-		})
+	lock, err := AcquireLock(path)
+	if err != nil {
+		t.Fatalf("AcquireLock: %v", err)
 	}
+	if pid, running := RunningPID(path); !running || pid != os.Getpid() {
+		t.Errorf("RunningPID = %d, %v while this process holds the lock", pid, running)
+	}
+	if _, err := AcquireLock(path); err != ErrAlreadyRunning {
+		t.Errorf("second AcquireLock = %v, want ErrAlreadyRunning", err)
+	}
+	lock.Release()
+	if _, running := RunningPID(path); running {
+		t.Error("reported a running server from a released lock file")
+	}
+	again, err := AcquireLock(path)
+	if err != nil {
+		t.Fatalf("lock not released: %v", err)
+	}
+	again.Release()
 }
 
 // The helper is this test binary. Generating a separate one does not work:
@@ -114,80 +78,45 @@ func detachedHolder(t *testing.T, path, logPath string) int {
 	return pid
 }
 
-func TestDetached(t *testing.T) {
-	cases := []struct {
-		name string
-		test func(t *testing.T)
-	}{
-		// This is the reason it is a lock file rather than a PID file. A PID outlives
-		// its process and gets recycled, so a stale PID file reports a running server
-		// — and a stop signal aimed at it hits whatever inherited the number. A flock
-		// is released by the kernel however the process died.
-		{"the lock is released when the process dies", func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "serve.lock")
-			pid := detachedHolder(t, path, filepath.Join(dir, "serve.log"))
-
-			// SIGKILL: no chance to clean up, no deferred Release, nothing but the
-			// kernel to drop the lock.
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
-			waitFor(t, 10*time.Second, func() bool { _, running := RunningPID(path); return !running })
-			if _, running := RunningPID(path); running {
-				t.Fatal("the lock survived SIGKILL — a PID file would lie here, and this must not")
-			}
-		}},
-		{"detach redirects stdio to the log", func(t *testing.T) {
-			dir := t.TempDir()
-			logPath := filepath.Join(dir, "serve.log")
-			detachedHolder(t, filepath.Join(dir, "serve.lock"), logPath)
-
-			// Borrowing the caller's stdio was the bug in the previous attempt at this
-			// flag, and a daemon holding a terminal also stops an ssh session closing.
-			waitFor(t, 10*time.Second, func() bool {
-				raw, _ := os.ReadFile(logPath)
-				return strings.Contains(string(raw), "held")
-			})
-			raw, _ := os.ReadFile(logPath)
-			if !strings.Contains(string(raw), "held") {
-				t.Fatalf("the detached process's output did not reach the log: %q", raw)
-			}
-		}},
-		{"detached process is not our child", func(t *testing.T) {
-			dir := t.TempDir()
-			pid := detachedHolder(t, filepath.Join(dir, "serve.lock"), filepath.Join(dir, "serve.log"))
-
-			// Setsid puts it in a new session, so it survives this process and its
-			// terminal. Nothing here waits on it, which is the point.
-			var status syscall.WaitStatus
-			got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
-			if err == nil && got == pid {
-				t.Error("the detached process is still a child of this one — it would die with its parent")
-			}
-		}},
-		{"stop signals the process group", func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "serve.lock")
-			detachedHolder(t, path, filepath.Join(dir, "serve.log"))
-
-			if err := StopDetached(path, 10*time.Second); err != nil {
-				t.Fatalf("StopDetached: %v", err)
-			}
-			if _, running := RunningPID(path); running {
-				t.Error("the server is still running after --stop")
-			}
-		}},
-		{"stop on nothing succeeds", func(t *testing.T) {
-			// Already stopped is the outcome the caller asked for, the same reading
-			// cbx kill has always taken.
-			if err := StopDetached(filepath.Join(t.TempDir(), "absent.lock"), time.Second); err != nil {
-				t.Errorf("StopDetached on nothing: %v", err)
-			}
-		}},
+// SIGKILL leaves nothing but the kernel to drop the lock. This is why it is a lock file and not a PID
+// file: a PID outlives its process and gets recycled, and a stop signal aimed at it hits whoever has it.
+func TestTheLockIsReleasedWhenTheProcessDies(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "serve.lock")
+	pid := detachedHolder(t, path, filepath.Join(dir, "serve.log"))
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, tc.test)
+	waitFor(t, 10*time.Second, func() bool { _, running := RunningPID(path); return !running })
+	if _, running := RunningPID(path); running {
+		t.Fatal("the lock survived SIGKILL")
+	}
+}
+
+func TestADetachedServerLeavesItsParentAndStops(t *testing.T) {
+	dir := t.TempDir()
+	path, logPath := filepath.Join(dir, "serve.lock"), filepath.Join(dir, "serve.log")
+	pid := detachedHolder(t, path, logPath)
+
+	// Borrowing the caller's stdio was the previous attempt's bug, and a terminal held open keeps ssh open.
+	waitFor(t, 10*time.Second, func() bool { raw, _ := os.ReadFile(logPath); return strings.Contains(string(raw), "held") })
+	if raw, _ := os.ReadFile(logPath); !strings.Contains(string(raw), "held") {
+		t.Errorf("the detached process's output did not reach the log: %q", raw)
+	}
+	// Setsid: it must survive this process and its terminal, so it is not our child.
+	var status syscall.WaitStatus
+	if got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil); err == nil && got == pid {
+		t.Error("the detached process is still a child of this one")
+	}
+	if err := StopDetached(path, 10*time.Second); err != nil {
+		t.Fatalf("StopDetached: %v", err)
+	}
+	if _, running := RunningPID(path); running {
+		t.Error("the server is still running after --stop")
+	}
+	// Already stopped is the outcome the caller asked for.
+	if err := StopDetached(filepath.Join(dir, "absent.lock"), time.Second); err != nil {
+		t.Errorf("StopDetached on nothing: %v", err)
 	}
 }
 

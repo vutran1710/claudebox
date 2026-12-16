@@ -344,7 +344,7 @@ no grace period.
 On start it takes the lock, ensures the workspace, adopts a pre-roles
 `~/.local/state/cbx/api-key` file as key `migrated`, marks running jobs
 `interrupted`, starts the janitor, and prints one fact per line (`workspace`,
-`interrupted`, `addr`, `pid`, `config`). On `SIGINT`/`SIGTERM` it shuts down
+`claude`, `interrupted`, `addr`, `pid`, `config`). On `SIGINT`/`SIGTERM` it shuts down
 with a 5 s grace.
 
 | where | how |
@@ -361,6 +361,12 @@ with a 5 s grace.
 - `--stop` sends `SIGTERM` to the server's process group, `SIGKILL` after 5 s;
   nothing running is success.
 - Nothing restarts a detached server.
+- It logs to stderr (the journal under systemd, `serve.log` detached), one
+  `slog` text line each: `job start` and `job end` per job, `claude stderr` for
+  every line Claude writes there, `job output` for the last 20 lines of a failed
+  job (300 characters each), and `request` per guarded request with the key's
+  label. No prompt, answer or key is logged. On the box:
+  `sudo journalctl -u cbx-api`.
 - State lives in `~/.local/state/cbx/` (`sessions.db`, `permissions/`,
   `serve.lock`, `serve.log`), config in `~/.config/cbx/`; `XDG_STATE_HOME` and
   `XDG_CONFIG_HOME` move them.

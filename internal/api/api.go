@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
@@ -53,6 +54,10 @@ type Server struct {
 	// DefaultArtifactTTL.
 	ArtifactTTL time.Duration
 	Version     string
+	// ClaudeVersion is what `claude --version` said at startup, logged with each job.
+	ClaudeVersion string
+	// Log is the journal: jobs, Claude's stderr and requests, never a prompt, an answer or a key.
+	Log *slog.Logger
 
 	// now is injected for tests; nothing in production replaces it.
 	now func() time.Time
@@ -82,6 +87,7 @@ func New(st *store.Store) *Server {
 		Home:       home,
 		JobTTL:     DefaultJobTTL,
 		Version:    "dev",
+		Log:        slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		now:        time.Now,
 		newID:      newJobID,
 		cancels:    map[string]context.CancelFunc{},

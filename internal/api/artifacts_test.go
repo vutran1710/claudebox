@@ -20,9 +20,9 @@ func produced(t *testing.T, name string, files map[string]string) (*harness, sto
 	t.Helper()
 	var dir string
 	echo := (&claudeCalls{}).echo("written")
-	h := answering(t, func(ctx context.Context, bin string, args, env []string, line func([]byte)) ([]byte, error) {
+	h := answering(t, func(ctx context.Context, bin string, args, env []string, line, stderr func([]byte)) ([]byte, error) {
 		writeFiles(t, dir, files)
-		return echo(ctx, bin, args, env, line)
+		return echo(ctx, bin, args, env, line, stderr)
 	})
 	sess := h.headlessSession(name, "uuid-"+name, 1)
 	dir = sess.Dir

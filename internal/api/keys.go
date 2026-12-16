@@ -70,7 +70,11 @@ func (p *permit) Mode() string { return claude.AcceptEdits }
 // The config is read per request, the same as the command allowlist, so
 // revoking a key is an edit rather than a restart.
 func (s *Server) authenticate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w, label, began := &recorder{ResponseWriter: rw, status: http.StatusOK}, "", s.now()
+		defer func() {
+			s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", w.status, "key", label, "duration", s.now().Sub(began))
+		}()
 		presented := presentedKey(r.Header.Get("Authorization"))
 		if presented == "" {
 			fail(w, http.StatusUnauthorized, "a valid Authorization: Bearer <key> is required")
@@ -100,6 +104,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			fail(w, http.StatusForbidden, fmt.Sprintf("key %q: %v", key.Label, err))
 			return
 		}
+		label = key.Label
 		ctx := context.WithValue(r.Context(), callerKey{}, &permit{Label: key.Label, Role: role})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -160,3 +165,14 @@ func adoptLegacyKey(st *store.Store) (bool, error) {
 	}
 	return true, os.Remove(legacyKeyPath())
 }
+
+// recorder notes the status a handler wrote, for the request line.
+type recorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *recorder) WriteHeader(code int) { r.status = code; r.ResponseWriter.WriteHeader(code) }
+
+// Unwrap lets http.ResponseController reach the real writer, which event streams flush.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

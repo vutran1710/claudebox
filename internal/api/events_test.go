@@ -55,7 +55,7 @@ func TestJobEventsStream(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ch := make(chan struct{})
 			// Claude writes a line of text, waits for release, then calls a tool, writes more and answers.
-			h := answering(t, func(ctx context.Context, _ string, _ []string, _ []string, line func([]byte)) ([]byte, error) {
+			h := answering(t, func(ctx context.Context, _ string, _ []string, _ []string, line, _ func([]byte)) ([]byte, error) {
 				line([]byte(textLine("Reading")))
 				select {
 				case <-ch:

@@ -14,9 +14,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -24,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -116,6 +115,8 @@ type Request struct {
 	Env map[string]string
 	// OnEvent, when set, receives each event as the turn produces it.
 	OnEvent func(Event)
+	// OnStderr, when set, receives each line Claude writes to stderr.
+	OnStderr func([]byte)
 }
 
 // Result is what print mode reports back.
@@ -173,10 +174,10 @@ const noConversation = "No conversation found with session ID"
 // has a transcript.
 const idInUse = "is already in use"
 
-// Runner executes claude, hands each line of output to line as it arrives,
-// and returns the combined output. Injected so the API can be tested without
-// Claude installed.
-type Runner func(ctx context.Context, dir string, args []string, env []string, line func([]byte)) ([]byte, error)
+// Runner executes claude, hands each stdout line to line and each stderr line
+// to stderr as they arrive, and returns both streams combined. Injected so the
+// API can be tested without Claude installed.
+type Runner func(ctx context.Context, dir string, args []string, env []string, line, stderr func([]byte)) ([]byte, error)
 
 type Client struct {
 	run Runner
@@ -194,7 +195,7 @@ func (c *Client) WithRunner(r Runner) *Client { c.run = r; return c }
 // parent leaves its children running, writing to a transcript nothing is
 // tracking. Cancel sends SIGTERM to the group and WaitDelay escalates, so a
 // child that ignores it still goes.
-func shellRun(ctx context.Context, dir string, args []string, env []string, line func([]byte)) ([]byte, error) {
+func shellRun(ctx context.Context, dir string, args []string, env []string, line, stderr func([]byte)) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "claude", args...)
 	cmd.Dir = dir
 	// Last, so a session's entry can never undo the box's own.
@@ -204,23 +205,32 @@ func shellRun(ctx context.Context, dir string, args []string, env []string, line
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	// One writer for both streams, so exec copies them through a single pipe
-	// and a stderr line can never split a stdout one.
-	out := &lines{line: line}
-	cmd.Stdout, cmd.Stderr = out, out
+	// A pipe each, so a stderr line never lands among the events; the
+	// combined copy keeps the retry checks and error messages seeing both.
+	all := &combined{}
+	cmd.Stdout, cmd.Stderr = &lines{all: all, line: line}, &lines{all: all, line: stderr}
 	err := cmd.Run()
-	return out.all.Bytes(), err
+	return all.bytes(), err
 }
 
-// lines keeps everything written to it and hands on each complete line.
+// combined is both streams in arrival order; exec writes them concurrently.
+type combined struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *combined) write(p []byte) { c.mu.Lock(); defer c.mu.Unlock(); c.buf.Write(p) }
+func (c *combined) bytes() []byte  { c.mu.Lock(); defer c.mu.Unlock(); return c.buf.Bytes() }
+
+// lines copies a stream into all and hands on each complete line.
 type lines struct {
-	all     bytes.Buffer
+	all     *combined
 	pending []byte
 	line    func([]byte)
 }
 
 func (l *lines) Write(p []byte) (int, error) {
-	l.all.Write(p)
+	l.all.write(p)
 	l.pending = append(l.pending, p...)
 	for {
 		i := bytes.IndexByte(l.pending, '\n')
@@ -252,19 +262,38 @@ func (c *Client) Query(ctx context.Context, r Request) (*Result, error) {
 			r.OnEvent(e)
 		}
 	}
-	out, err := c.run(ctx, r.Dir, Args(r), env, line)
+	stderr := func(l []byte) {
+		if r.OnStderr != nil {
+			r.OnStderr(l)
+		}
+	}
+	out, err := c.run(ctx, r.Dir, Args(r), env, line, stderr)
 	if err != nil && (!r.Fresh && strings.Contains(string(out), noConversation) || r.Fresh && strings.Contains(string(out), idInUse)) {
 		r.Fresh = !r.Fresh
-		out, err = c.run(ctx, r.Dir, Args(r), env, line)
+		out, err = c.run(ctx, r.Dir, Args(r), env, line, stderr)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("claude: %w: %s", err, trim(string(out)))
+		return nil, &OutputError{fmt.Errorf("claude: %w: %s", err, trim(string(out))), out}
 	}
-	return Parse(out)
+	res, err := Parse(out)
+	if err != nil {
+		return nil, &OutputError{err, out}
+	}
+	return res, nil
 }
+
+// OutputError is a failed turn together with everything Claude printed, so the
+// caller can log the end of it rather than only the start the message quotes.
+type OutputError struct {
+	Err    error
+	Output []byte
+}
+
+func (e *OutputError) Error() string { return e.Err.Error() }
+func (e *OutputError) Unwrap() error { return e.Err }
 
 type printed struct {
 	Result     string `json:"result"`
@@ -274,30 +303,16 @@ type printed struct {
 	DurationMS int    `json:"duration_ms"`
 }
 
-// Parse reads print mode's JSON result.
-//
-// The result is the last object printed, not the only one: Claude announces the model it
-// resolved in an object of its own before answering, and a decode of the whole buffer fails
-// on the second top-level value. Taking the last one costs nothing when there is only one.
+// Parse reads print mode's JSON result: the last object printed. Claude prints
+// others before it, and stderr shares the pipe, so any line that is not an
+// object is skipped rather than failing the turn.
 func Parse(out []byte) (*Result, error) {
-	// Claude may also print warnings before the first object; decode from the first
-	// brace rather than failing on them.
-	body := out
-	if i := indexBrace(body); i > 0 {
-		body = body[i:]
-	}
 	var raw *printed
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	for {
+	for _, line := range bytes.Split(out, []byte("\n")) {
 		var next printed
-		err := decoder.Decode(&next)
-		if errors.Is(err, io.EOF) {
-			break
+		if json.Unmarshal(line, &next) == nil {
+			raw = &next
 		}
-		if err != nil {
-			return nil, fmt.Errorf("parse claude output: %w: %s", err, trim(string(out)))
-		}
-		raw = &next
 	}
 	if raw == nil {
 		return nil, fmt.Errorf("parse claude output: no JSON object in: %s", trim(string(out)))
@@ -309,15 +324,6 @@ func Parse(out []byte) (*Result, error) {
 		IsError:    raw.IsError,
 		DurationMS: raw.DurationMS,
 	}, nil
-}
-
-func indexBrace(b []byte) int {
-	for i, c := range b {
-		if c == '{' {
-			return i
-		}
-	}
-	return -1
 }
 
 func trim(s string) string {

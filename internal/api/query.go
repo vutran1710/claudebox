@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -279,6 +281,8 @@ func (s *Server) run(w http.ResponseWriter, sess *store.Session, req claude.Requ
 	s.cancels[id] = cancel
 	s.mu.Unlock()
 
+	s.Log.Info("job start", "job", id, "session", sess.Name, "fresh", req.Fresh, "model", req.Model, "effort", req.Effort, "claude", s.ClaudeVersion)
+	req.OnStderr = func(l []byte) { s.Log.Warn("claude stderr", "job", id, "line", string(l)) }
 	seq := 0
 	req.OnEvent = func(e claude.Event) {
 		seq++
@@ -288,12 +292,25 @@ func (s *Server) run(w http.ResponseWriter, sess *store.Session, req claude.Requ
 	done := make(chan outcome, 1)
 	go func() {
 		defer s.forget(id)
+		began := s.now()
 		res, err := s.Claude.Query(ctx, req)
 		if ctx.Err() != nil {
 			// Cancelled. deleteJob already recorded why.
+			s.Log.Info("job end", "job", id, "status", store.Cancelled, "wall", s.now().Sub(began))
 			return
 		}
-		done <- s.finish(sess, req, id, res, err, declared)
+		o := s.finish(sess, req, id, res, err, declared)
+		s.Log.Info("job end", "job", id, "status", o.status, "turns", o.turns, "wall", s.now().Sub(began), "error", o.errMsg)
+		if failed := (*claude.OutputError)(nil); errors.As(err, &failed) {
+			lines := strings.Split(strings.TrimSpace(string(failed.Output)), "\n")
+			for _, l := range lines[max(0, len(lines)-20):] {
+				if len(l) > 300 {
+					l = l[:300] + "…"
+				}
+				s.Log.Info("job output", "job", id, "line", l)
+			}
+		}
+		done <- o
 	}()
 
 	timer := time.NewTimer(wait)

@@ -1,16 +1,15 @@
 package setuptool
 
+// Tests for choosing what of a Claude configuration directory travels to a box:
+// the directory a caller names and the filter over it. Uploading needs a box.
+
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
-
-// What travels is decided by two things: the directory a caller points at, and
-// the filter naming what inside it is worth shipping. Neither is fixed.
-//
-// These assert the selection, which is pure. Uploading needs a box.
 
 func claudeDir(t *testing.T, entries map[string]string) string {
 	t.Helper()
@@ -27,192 +26,119 @@ func claudeDir(t *testing.T, entries map[string]string) string {
 	return dir
 }
 
-// counts what Plan selected, walking each directory the way the upload does.
-func counts(t *testing.T, dir string, only []string) map[string]int {
+// plan returns the regular files Plan selected per entry, walking each
+// directory the way the upload does, and the reason each dropped entry was dropped.
+func plan(t *testing.T, dir string, only []string) (map[string]int, map[string]string) {
 	t.Helper()
-	plan, _, err := Plan(dir, only)
+	entries, dropped, err := Plan(dir, only)
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
-	got := map[string]int{}
-	for _, e := range plan {
-		if !e.IsDir {
-			got[e.Rel] = 1
-			continue
+	counts, drops := map[string]int{}, map[string]string{}
+	for _, e := range entries {
+		counts[e.Rel] = 1
+		if e.IsDir {
+			counts[e.Rel] = 0
+			filepath.Walk(e.Local, func(p string, i os.FileInfo, err error) error {
+				if err != nil || i.IsDir() {
+					return err
+				}
+				if target, err := os.Stat(p); err == nil && target.Mode().IsRegular() {
+					counts[e.Rel]++
+				}
+				return nil
+			})
 		}
-		n := 0
-		filepath.Walk(e.Local, func(p string, i os.FileInfo, err error) error {
-			if err != nil || i.IsDir() {
-				return err
-			}
-			if target, err := os.Stat(p); err == nil && target.Mode().IsRegular() {
-				n++
-			}
-			return nil
-		})
-		got[e.Rel] = n
 	}
-	return got
-}
-
-func dropReasons(t *testing.T, dir string, only []string) map[string]string {
-	t.Helper()
-	_, dropped, err := Plan(dir, only)
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	got := map[string]string{}
 	for _, d := range dropped {
-		got[d.Path] = d.Reason
+		drops[d.Path] = d.Reason
 	}
-	return got
+	return counts, drops
 }
 
-func TestCopyFilter(t *testing.T) {
-	cases := []struct {
-		name  string
-		check func(t *testing.T)
-	}{
-		{"the default filter carries what shapes a session", func(t *testing.T) {
-			// rules/ was absent from an earlier default, so a box got skills but none
-			// of the instructions that govern how they are used.
-			for _, want := range []string{"skills", "agents", "rules", "settings.json"} {
-				found := false
-				for _, have := range DefaultFilter {
-					if have == want {
-						found = true
-					}
-				}
-				if !found {
-					t.Errorf("DefaultFilter does not carry %q", want)
-				}
-			}
-		}},
-		{"the default filter leaves out what is large or meaningless", func(t *testing.T) {
-			// Caches and transcripts are either enormous or about this machine only.
-			// Plugin bundles travel as their manifest instead.
-			for _, unwanted := range []string{"projects", "cache", "history.jsonl", "shell-snapshots", "plugins"} {
-				for _, have := range DefaultFilter {
-					if have == unwanted {
-						t.Errorf("DefaultFilter carries %q", unwanted)
-					}
-				}
-			}
-		}},
-		{"a filter copies only what it names", func(t *testing.T) {
-			dir := claudeDir(t, map[string]string{
-				"skills/a/SKILL.md": "a",
-				"rules/one.md":      "1",
-				"agents/x.md":       "x",
-				"projects/huge.log": "noise",
-			})
-			got := counts(t, dir, []string{"skills", "rules"})
-			if _, ok := got["agents"]; ok {
-				t.Error("copied something the filter did not name")
-			}
-			if _, ok := got["projects"]; ok {
-				t.Error("copied a directory the filter did not name")
-			}
-			if got["skills"] != 1 || got["rules"] != 1 {
-				t.Errorf("counts = %v", got)
-			}
-		}},
-		{"an absent filter entry is reported not invented", func(t *testing.T) {
-			dir := claudeDir(t, map[string]string{"skills/a/SKILL.md": "a"})
-			got := dropReasons(t, dir, []string{"skills", "does-not-exist"})
-			if _, ok := got["does-not-exist"]; !ok {
-				t.Errorf("an absent filter entry was silently ignored: %v", got)
-			}
-		}},
-		{"symlinked entries are copied as their target", func(t *testing.T) {
-			// The case that made this worth changing: a configuration directory whose
-			// entries link into a dotfiles repository arrived empty and was reported
-			// as copied.
-			real := claudeDir(t, map[string]string{"one.md": "1", "two.md": "2"})
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "rules"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range []string{"one.md", "two.md"} {
-				if err := os.Symlink(filepath.Join(real, name), filepath.Join(dir, "rules", name)); err != nil {
-					t.Skipf("symlinks unavailable: %v", err)
-				}
-			}
-			if got := counts(t, dir, []string{"rules"}); got["rules"] != 2 {
-				t.Errorf("counted %d files, want 2 — symlinked config did not travel", got["rules"])
-			}
-		}},
-		{"a filter cannot escape the directory", func(t *testing.T) {
-			dir := claudeDir(t, map[string]string{"skills/a/SKILL.md": "a"})
-			for _, escape := range []string{"../../etc/passwd", "..", "skills/../../outside"} {
-				got := dropReasons(t, dir, []string{escape})
-				if _, ok := got[escape]; !ok {
-					t.Errorf("filter entry %q was not refused: %v", escape, got)
-				}
-			}
-		}},
-		{"an empty filter uses the default", func(t *testing.T) {
-			dir := claudeDir(t, map[string]string{
-				"skills/a/SKILL.md": "a", "rules/one.md": "1", "projects/huge.log": "noise",
-			})
-			got := counts(t, dir, nil)
-			if got["skills"] != 1 || got["rules"] != 1 {
-				t.Errorf("default filter missed something: %v", got)
-			}
-			if _, ok := got["projects"]; ok {
-				t.Error("the default filter carried projects/")
-			}
-		}},
+func TestDefaultFilter(t *testing.T) {
+	// rules/ once missing meant a box got skills without the rules governing them
+	for _, want := range []string{"skills", "agents", "rules", "settings.json"} {
+		if !slices.Contains(DefaultFilter, want) {
+			t.Errorf("DefaultFilter does not carry %q", want)
+		}
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) { tc.check(t) })
+	// caches and transcripts are enormous or about this machine; plugins travel as their manifest
+	for _, unwanted := range []string{"projects", "cache", "history.jsonl", "shell-snapshots", "plugins"} {
+		if slices.Contains(DefaultFilter, unwanted) {
+			t.Errorf("DefaultFilter carries %q", unwanted)
+		}
+	}
+}
+
+func TestPlanFilter(t *testing.T) {
+	full := map[string]string{"skills/a/SKILL.md": "a", "rules/one.md": "1", "agents/x.md": "x", "projects/huge.log": "noise"}
+	skills := map[string]string{"skills/a/SKILL.md": "a"}
+	cases := []struct {
+		name    string
+		entries map[string]string
+		only    []string
+		want    map[string]int
+		none    []string // not selected
+		dropped []string
+	}{
+		{"only what is named", full, []string{"skills", "rules"},
+			map[string]int{"skills": 1, "rules": 1}, []string{"agents", "projects"}, nil},
+		{"an empty filter uses the default", full, nil, map[string]int{"skills": 1, "rules": 1}, []string{"projects"}, nil},
+		{"an absent entry is reported", skills, []string{"skills", "does-not-exist"}, nil, nil, []string{"does-not-exist"}},
+		{"escape to a file outside", skills, []string{"../../etc/passwd"}, nil, nil, []string{"../../etc/passwd"}},
+		{"escape to the parent", skills, []string{".."}, nil, nil, []string{".."}},
+		{"escape through an entry", skills, []string{"skills/../../outside"}, nil, nil, []string{"skills/../../outside"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			counts, drops := plan(t, claudeDir(t, c.entries), c.only)
+			for rel, n := range c.want {
+				if counts[rel] != n {
+					t.Errorf("filter %q: %s has %d files, want %d (%v)", c.only, rel, counts[rel], n, counts)
+				}
+			}
+			for _, rel := range c.none {
+				if _, ok := counts[rel]; ok {
+					t.Errorf("filter %q copied %s", c.only, rel)
+				}
+			}
+			for _, rel := range c.dropped {
+				if _, ok := drops[rel]; !ok {
+					t.Errorf("filter %q: %s was not reported as dropped (%v)", c.only, rel, drops)
+				}
+			}
+		})
+	}
+}
+
+// A configuration directory linking into a dotfiles repository once arrived
+// empty and was reported as copied.
+func TestPlanFollowsSymlinks(t *testing.T) {
+	real := claudeDir(t, map[string]string{"one.md": "1", "two.md": "2"})
+	dir := claudeDir(t, nil)
+	if err := os.MkdirAll(filepath.Join(dir, "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one.md", "two.md"} {
+		if err := os.Symlink(filepath.Join(real, name), filepath.Join(dir, "rules", name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	if counts, _ := plan(t, dir, []string{"rules"}); counts["rules"] != 2 {
+		t.Errorf("counted %d files, want 2 — symlinked config did not travel", counts["rules"])
 	}
 }
 
 func TestPlanRefuses(t *testing.T) {
-	cases := []struct {
-		name  string
-		dir   func(t *testing.T) string
-		check func(t *testing.T, err error)
-	}{
-		{"plan refuses a directory that is not there",
-			func(t *testing.T) string { return filepath.Join(t.TempDir(), "nope") },
-			func(t *testing.T, err error) {
-				if err == nil {
-					t.Error("planning from a missing directory reported success")
-				}
-			}},
-		{"plan refuses a file where a directory was expected",
-			func(t *testing.T) string {
-				f := filepath.Join(t.TempDir(), "not-a-dir")
-				if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return f
-			},
-			func(t *testing.T, err error) {
-				if err == nil {
-					t.Error("planning from a file reported success")
-				}
-			}},
-		// No default. Defaulting to ~/.claude copies whoever ran the tool's personal
-		// configuration onto a machine other people share, without anyone saying so —
-		// and it did, from `setup`, every time.
-		{"plan refuses to guess which directory to copy",
-			func(*testing.T) string { return "" },
-			func(t *testing.T, err error) {
-				if err == nil {
-					t.Fatal("an empty directory was accepted, so something was copied by omission")
-				}
-				if !strings.Contains(err.Error(), "--path") {
-					t.Errorf("the error does not say how to fix it: %v", err)
-				}
-			}},
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := Plan(tc.dir(t), nil)
-			tc.check(t, err)
-		})
+	// No default: ~/.claude would copy the operator's own config onto a shared box unasked.
+	for dir, msg := range map[string]string{filepath.Join(t.TempDir(), "nope"): "", file: "", "": "--path"} {
+		if _, _, err := Plan(dir, nil); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("Plan(%q) err = %v, want a refusal mentioning %q", dir, err, msg)
+		}
 	}
 }

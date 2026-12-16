@@ -68,11 +68,34 @@ served at `/openapi.yaml`.
 | `POST /sessions` | A headless session: its system prompt, model, effort, knowledge files, env, skills |
 | `POST /sessions/{name}/query` | Ask it; the answer comes back at once or as a job to poll |
 | `GET /jobs/{id}` · `DELETE /jobs/{id}` | A query's outcome; cancel one still running |
+| `GET /jobs/{id}/events` | Watch a query as it runs: its text and tool calls, as server-sent events |
 | `GET /sessions/{name}/artifacts/{path}` | A file the query declared it would write |
 | `POST /sessions/{name}/command` | A slash command from the box's allowlist (`/compact`, `/model`…) |
 | `GET` · `PUT /commands` | That allowlist |
 | `GET` · `PUT` · `DELETE /envs/{name}` | The box's env map, below |
 | `POST /auth/rotate` | Replace your own key |
+
+### Watching a query as it runs
+
+A query that outruns its window hands back a job. Its events show what Claude is
+doing in the meantime: the text it writes, and each tool it calls.
+
+```bash
+curl -N -H "Authorization: Bearer $KEY" "$BOX/jobs/$JOB/events"
+```
+
+```
+id: 3
+event: step
+data: {"at":1797351153104,"tool":"Read","input":{"file_path":"notes.md"}}
+
+event: end
+data: {"status":"done"}
+```
+
+A client that drops the connection reconnects with the last id it read, as
+`Last-Event-ID` or `?after=`, and is sent only what it missed. The answer itself is
+still read from `GET /jobs/{id}`.
 
 **A key's role is the boundary.** It names the files its sessions are refused
 (`deny` rules handed to Claude Code; by default the box's own guide, skills and

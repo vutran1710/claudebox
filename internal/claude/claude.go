@@ -114,6 +114,8 @@ type Request struct {
 	// Env is the session's, fixed at creation. Claude Code starts its MCP
 	// servers as children, so this is how a tool learns who the run is for.
 	Env map[string]string
+	// OnEvent, when set, receives each event as the turn produces it.
+	OnEvent func(Event)
 }
 
 // Result is what print mode reports back.
@@ -131,7 +133,9 @@ type Result struct {
 // Args builds the command line for a request. Pure, so the flags are testable
 // without running anything.
 func Args(r Request) []string {
-	args := []string{"-p", "--output-format", "json"}
+	// Streamed, so a watcher sees the turn as it happens; the last line is
+	// still the result object --output-format json would have printed.
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if r.Fresh {
 		// The conversation does not exist yet; --resume would fail.
 		args = append(args, "--session-id", r.SessionID)
@@ -169,9 +173,10 @@ const noConversation = "No conversation found with session ID"
 // has a transcript.
 const idInUse = "is already in use"
 
-// Runner executes claude and returns its combined output. Injected so the API
-// can be tested without Claude installed.
-type Runner func(ctx context.Context, dir string, args []string, env []string) ([]byte, error)
+// Runner executes claude, hands each line of output to line as it arrives,
+// and returns the combined output. Injected so the API can be tested without
+// Claude installed.
+type Runner func(ctx context.Context, dir string, args []string, env []string, line func([]byte)) ([]byte, error)
 
 type Client struct {
 	run Runner
@@ -189,7 +194,7 @@ func (c *Client) WithRunner(r Runner) *Client { c.run = r; return c }
 // parent leaves its children running, writing to a transcript nothing is
 // tracking. Cancel sends SIGTERM to the group and WaitDelay escalates, so a
 // child that ignores it still goes.
-func shellRun(ctx context.Context, dir string, args []string, env []string) ([]byte, error) {
+func shellRun(ctx context.Context, dir string, args []string, env []string, line func([]byte)) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "claude", args...)
 	cmd.Dir = dir
 	// Last, so a session's entry can never undo the box's own.
@@ -199,7 +204,32 @@ func shellRun(ctx context.Context, dir string, args []string, env []string) ([]b
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	return cmd.CombinedOutput()
+	// One writer for both streams, so exec copies them through a single pipe
+	// and a stderr line can never split a stdout one.
+	out := &lines{line: line}
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	return out.all.Bytes(), err
+}
+
+// lines keeps everything written to it and hands on each complete line.
+type lines struct {
+	all     bytes.Buffer
+	pending []byte
+	line    func([]byte)
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.all.Write(p)
+	l.pending = append(l.pending, p...)
+	for {
+		i := bytes.IndexByte(l.pending, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		l.line(l.pending[:i])
+		l.pending = l.pending[i+1:]
+	}
 }
 
 // Query runs one turn and returns the answer.
@@ -214,10 +244,18 @@ func (c *Client) Query(ctx context.Context, r Request) (*Result, error) {
 	for _, name := range slices.Sorted(maps.Keys(r.Env)) {
 		env = append(env, name+"="+r.Env[name])
 	}
-	out, err := c.run(ctx, r.Dir, Args(r), env)
+	line := func(l []byte) {
+		if r.OnEvent == nil {
+			return
+		}
+		for _, e := range Events(l) {
+			r.OnEvent(e)
+		}
+	}
+	out, err := c.run(ctx, r.Dir, Args(r), env, line)
 	if err != nil && (!r.Fresh && strings.Contains(string(out), noConversation) || r.Fresh && strings.Contains(string(out), idInUse)) {
 		r.Fresh = !r.Fresh
-		out, err = c.run(ctx, r.Dir, Args(r), env)
+		out, err = c.run(ctx, r.Dir, Args(r), env, line)
 	}
 	if err != nil {
 		if ctx.Err() != nil {

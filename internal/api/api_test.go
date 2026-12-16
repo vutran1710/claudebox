@@ -154,7 +154,7 @@ func (h *harness) headlessSession(name, sessionID string, turns int) store.Sessi
 }
 
 func answers(sessionID, answer string) claude.Runner {
-	return func(context.Context, string, []string, []string) ([]byte, error) {
+	return func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
 		return []byte(result(sessionID, answer, 1)), nil
 
 	}
@@ -195,6 +195,7 @@ func TestEveryOtherRouteRejectsAMissingKey(t *testing.T) {
 		{"PUT", "/sessions/x/skills/y"},
 		{"PUT", "/sessions/x/instructions"},
 		{"GET", "/jobs/j_1"},
+		{"GET", "/jobs/j_1/events"},
 		{"DELETE", "/jobs/j_1"},
 	}
 	for _, rt := range routes {
@@ -423,7 +424,7 @@ func TestSystemPromptIsStoredAtCreation(t *testing.T) {
 
 func TestTheSystemPromptReachesEveryQuery(t *testing.T) {
 	var seen string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Join(args, " ")
 		id := ""
 		for i, a := range args {
@@ -558,7 +559,7 @@ func TestCreateRejectsAModelThatWouldBeReadAsAFlag(t *testing.T) {
 
 func TestTheSessionsModelAndEffortReachTheQuery(t *testing.T) {
 	var seen string
-	h := answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h := answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		seen = strings.Join(args, " ")
 		return []byte(result("uuid-m", "ok", 1)), nil
 

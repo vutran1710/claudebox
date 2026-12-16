@@ -1,8 +1,10 @@
 package store
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,6 +95,10 @@ func TestSweepDeletesExpiredFinishedJobs(t *testing.T) {
 
 	s.CreateJob(running("j1", "alpha", now.Add(time.Hour)))
 	s.FinishJob("j1", Done, "answer", "")
+	s.CreateJob(running("j2", "beta", now.Add(3*time.Hour)))
+	for _, id := range []string{"j1", "j2"} {
+		s.AddJobEvent(JobEvent{JobID: id, Seq: 1, Kind: "text", Data: `{"delta":"hi"}`})
+	}
 
 	clock = now.Add(2 * time.Hour)
 	n, err := s.Sweep()
@@ -104,6 +110,46 @@ func TestSweepDeletesExpiredFinishedJobs(t *testing.T) {
 	}
 	if got, _ := s.JobByID("j1"); got != nil {
 		t.Error("an expired job survived the sweep")
+	}
+	if swept, _ := s.JobEvents("j1", 0); len(swept) != 0 {
+		t.Errorf("the swept job's events survived: %v", swept)
+	}
+	if kept, _ := s.JobEvents("j2", 0); len(kept) != 1 {
+		t.Errorf("a kept job lost its events: %v", kept)
+	}
+}
+
+func TestJobEventsReadAfterASeq(t *testing.T) {
+	now := at("2026-01-01T12:00:00Z")
+	s := jobStore(t, func() time.Time { return now })
+	for seq := 1; seq <= 3; seq++ {
+		s.AddJobEvent(JobEvent{JobID: "j1", Seq: seq, Kind: "text", Data: fmt.Sprintf(`{"delta":"%d"}`, seq), At: now.Add(time.Duration(seq) * time.Second)})
+	}
+	s.AddJobEvent(JobEvent{JobID: "j2", Seq: 4, Kind: "text", Data: `{"delta":"other"}`})
+
+	cases := []struct {
+		after int
+		seqs  string
+	}{
+		{0, "1 2 3"},
+		{2, "3"},
+		{3, ""},
+	}
+	for _, tc := range cases {
+		events, err := s.JobEvents("j1", tc.after)
+		if err != nil {
+			t.Fatalf("JobEvents: %v", err)
+		}
+		var seqs []string
+		for _, e := range events {
+			seqs = append(seqs, fmt.Sprint(e.Seq))
+			if want := now.Add(time.Duration(e.Seq) * time.Second); !e.At.Equal(want) {
+				t.Errorf("event %d at %v, want %v", e.Seq, e.At, want)
+			}
+		}
+		if strings.Join(seqs, " ") != tc.seqs {
+			t.Errorf("after %d: seqs %q, want %q", tc.after, seqs, tc.seqs)
+		}
 	}
 }
 

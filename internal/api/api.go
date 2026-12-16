@@ -132,6 +132,7 @@ func (s *Server) routes() []route {
 		{Pattern: "GET /sessions/{name}/artifacts/{path...}", Handler: s.getArtifact},
 
 		{Pattern: "GET /jobs/{id}", Handler: s.getJob},
+		{Pattern: "GET /jobs/{id}/events", Handler: s.jobEvents},
 		{Pattern: "DELETE /jobs/{id}", Handler: s.deleteJob},
 	}
 }

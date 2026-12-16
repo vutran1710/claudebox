@@ -37,7 +37,7 @@ func produced(t *testing.T, name string, files map[string]string) (*harness, sto
 	t.Helper()
 	var h *harness
 	var dir string
-	h = answering(t, func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+	h = answering(t, func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 		writing(files)(t, h, dir)
 		id := ""
 		for i, a := range args {

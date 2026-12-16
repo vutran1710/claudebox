@@ -1,7 +1,9 @@
 package claude
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,11 +40,11 @@ func TestLaterQueriesResumeIt(t *testing.T) {
 	}
 }
 
-func TestOutputIsAlwaysJSON(t *testing.T) {
+func TestOutputIsAlwaysStreamedJSON(t *testing.T) {
 	for _, fresh := range []bool{true, false} {
 		got := argsOf(t, Request{SessionID: "abc", Prompt: "hi", Fresh: fresh})
-		if !strings.Contains(got, "--output-format json") {
-			t.Errorf("fresh=%v: args %q do not ask for json", fresh, got)
+		if !strings.Contains(got, "--output-format stream-json --verbose --include-partial-messages") {
+			t.Errorf("fresh=%v: args %q do not stream json with partial messages", fresh, got)
 		}
 		if !strings.Contains(got, "-p ") {
 			t.Errorf("fresh=%v: args %q are not print mode", fresh, got)
@@ -146,6 +148,104 @@ func TestParseTakesTheResultAfterAModelAnnouncement(t *testing.T) {
 // A locally-handled command spends no tokens and returns an empty result while
 // reporting success. Parsing must surface that faithfully rather than treating
 // it as a failure — deciding what it means is the spec's job, not the parser's.
+func TestParseTakesTheResultAtTheEndOfAStream(t *testing.T) {
+	r, err := Parse(captured(t))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if r.Answer != "The content of a.txt is just one line: `hello`." || r.SessionID != "3404cd0c-f9de-41cc-80d7-9d9164a5582c" || r.Turns != 2 || r.IsError {
+		t.Errorf("unexpected: %+v", r)
+	}
+}
+
+// captured is a stream-json turn from Claude Code 2.1.332 that writes, reads a
+// file and answers; trimmed of the init line's inventory and of partial tool
+// input that named the machine's paths.
+func captured(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/stream.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// capturedLine is the first captured line that matches.
+func capturedLine(t *testing.T, match func(streamLine) bool) []byte {
+	t.Helper()
+	for _, line := range bytes.Split(captured(t), []byte("\n")) {
+		var l streamLine
+		if json.Unmarshal(line, &l) == nil && match(l) {
+			return line
+		}
+	}
+	t.Fatal("no captured line matches")
+	return nil
+}
+
+func deltaOf(kind string) func(streamLine) bool {
+	return func(l streamLine) bool { return l.Event != nil && l.Event.Delta != nil && l.Event.Delta.Type == kind }
+}
+
+func TestStreamLinesBecomeEvents(t *testing.T) {
+	cases := []struct {
+		name  string
+		line  func(t *testing.T) []byte
+		wants []string
+	}{
+		{"a text delta is text", func(t *testing.T) []byte { return capturedLine(t, deltaOf("text_delta")) }, []string{`text {"delta":"Reading"}`}},
+		{"a tool call is a step with its whole input", func(t *testing.T) []byte {
+			return capturedLine(t, func(l streamLine) bool {
+				return l.Type == "assistant" && l.Message != nil && l.Message.Content[0].Type == "tool_use"
+			})
+		}, []string{`step {"input":{"file_path":"/tmp/probe/a.txt"},"tool":"Read"}`}},
+		{"thinking is not an event", func(t *testing.T) []byte { return capturedLine(t, deltaOf("thinking_delta")) }, nil},
+		{"partial tool input is not an event", func(t *testing.T) []byte { return capturedLine(t, deltaOf("input_json_delta")) }, nil},
+		{"the init line is not an event", func(t *testing.T) []byte {
+			return capturedLine(t, func(l streamLine) bool { return l.Type == "system" })
+		}, nil},
+		{"a rate limit notice is not an event", func(t *testing.T) []byte {
+			return capturedLine(t, func(l streamLine) bool { return l.Type == "rate_limit_event" })
+		}, nil},
+		{"the result is not an event", func(t *testing.T) []byte {
+			return capturedLine(t, func(l streamLine) bool { return l.Type == "result" })
+		}, nil},
+		{"a line that is not JSON is not an event", func(*testing.T) []byte { return []byte("Warning: something on stderr") }, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, e := range Events(tc.line(t)) {
+				got = append(got, e.Kind+" "+string(e.Data))
+			}
+			if strings.Join(got, "|") != strings.Join(tc.wants, "|") {
+				t.Errorf("events %q, want %q", got, tc.wants)
+			}
+		})
+	}
+}
+
+func TestQueryHandsEachEventToTheCallerInOrder(t *testing.T) {
+	text := capturedLine(t, deltaOf("text_delta"))
+	step := capturedLine(t, func(l streamLine) bool { return l.Type == "assistant" && l.Message.Content[0].Type == "tool_use" })
+	c := New().WithRunner(func(_ context.Context, _ string, _ []string, _ []string, line func([]byte)) ([]byte, error) {
+		for _, l := range [][]byte{text, step, text} {
+			line(l)
+		}
+		return []byte(realResult), nil
+	})
+	var kinds []string
+
+	r, err := c.Query(context.Background(), Request{SessionID: "abc", Prompt: "hi", OnEvent: func(e Event) { kinds = append(kinds, e.Kind) }})
+
+	if err != nil || r.Answer != "BANANA" {
+		t.Fatalf("Query: %v %+v", err, r)
+	}
+	if strings.Join(kinds, " ") != "text step text" {
+		t.Errorf("events %q, want text step text in order", kinds)
+	}
+}
+
 func TestALocallyHandledCommandParsesAsSuccess(t *testing.T) {
 	const cleared = `{"is_error":false,"num_turns":0,"duration_api_ms":0,"session_id":"918dc472-621c-464f-8d7f-2ceec3b10615","subtype":"success","result":"","type":"result","duration_ms":21}`
 	r, err := Parse([]byte(cleared))
@@ -182,7 +282,7 @@ func TestAConversationTheStoreMisremembersFallsBackToTheOtherFlag(t *testing.T) 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen []string
-			c := New().WithRunner(func(_ context.Context, _ string, args []string, _ []string) ([]byte, error) {
+			c := New().WithRunner(func(_ context.Context, _ string, args []string, _ []string, _ func([]byte)) ([]byte, error) {
 				seen = append(seen, strings.Join(args, " "))
 				if len(seen) == 1 {
 					return []byte(tc.refused), errors.New("exit status 1")
@@ -204,7 +304,7 @@ func TestAConversationTheStoreMisremembersFallsBackToTheOtherFlag(t *testing.T) 
 
 func TestAFreshRequestDoesNotRetry(t *testing.T) {
 	calls := 0
-	c := New().WithRunner(func(_ context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+	c := New().WithRunner(func(_ context.Context, _ string, _ []string, _ []string, _ func([]byte)) ([]byte, error) {
 		calls++
 		return []byte(noConversation), errors.New("exit status 1")
 
@@ -220,7 +320,7 @@ func TestAFreshRequestDoesNotRetry(t *testing.T) {
 func TestCancellationIsReportedAsContextError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	c := New().WithRunner(func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+	c := New().WithRunner(func(ctx context.Context, _ string, _ []string, _ []string, _ func([]byte)) ([]byte, error) {
 		return nil, ctx.Err()
 
 	})

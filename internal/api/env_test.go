@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-func capturingEnv(seen *[][]string) func(context.Context, string, []string, []string) ([]byte, error) {
-	return func(_ context.Context, _ string, _ []string, env []string) ([]byte, error) {
+func capturingEnv(seen *[][]string) func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
+	return func(_ context.Context, _ string, _ []string, env []string, _ func([]byte)) ([]byte, error) {
 		*seen = append(*seen, env)
 		return []byte(result("", "ok", 1)), nil
 	}

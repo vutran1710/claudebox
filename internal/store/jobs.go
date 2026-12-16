@@ -72,6 +72,21 @@ func migrate(db *sql.DB) error {
 	)`); err != nil {
 		return fmt.Errorf("create jobs: %w", err)
 	}
+	// A running turn's events, kept until its job goes so a watcher that
+	// connects late, or reconnects, is given what it missed.
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS job_events (
+		job_id TEXT    NOT NULL,
+		seq    INTEGER NOT NULL,
+		kind   TEXT    NOT NULL,
+		data   TEXT    NOT NULL,
+		PRIMARY KEY (job_id, seq)
+	)`); err != nil {
+		return fmt.Errorf("create job events: %w", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE job_events ADD COLUMN at INTEGER NOT NULL DEFAULT 0`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column name") {
+		return fmt.Errorf("migrate job events: %w", err)
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS artifacts (
 		session_name TEXT    NOT NULL,
 		path         TEXT    NOT NULL,
@@ -163,13 +178,56 @@ func (s *Store) FinishJob(id, status, answer, errMsg string) error {
 	return nil
 }
 
-// DeleteJob forgets a job. Deleting one already swept is not an error: the
-// caller's intent is that it be gone.
+// DeleteJob forgets a job and its events. Deleting one already swept is not
+// an error: the caller's intent is that it be gone.
 func (s *Store) DeleteJob(id string) error {
 	if _, err := s.db.Exec(`DELETE FROM jobs WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete job %q: %w", id, err)
 	}
+	if _, err := s.db.Exec(`DELETE FROM job_events WHERE job_id = ?`, id); err != nil {
+		return fmt.Errorf("delete events of job %q: %w", id, err)
+	}
 	return nil
+}
+
+// JobEvent is one event of a running turn. Seq counts from 1 within its job;
+// At is when the turn produced it.
+type JobEvent struct {
+	JobID string
+	Seq   int
+	Kind  string
+	Data  string
+	At    time.Time
+}
+
+// AddJobEvent records an event. Its seq is the caller's: a job's events come
+// from the one goroutine running it.
+func (s *Store) AddJobEvent(e JobEvent) error {
+	if _, err := s.db.Exec(`INSERT INTO job_events (job_id, seq, kind, data, at) VALUES (?,?,?,?,?)`,
+		e.JobID, e.Seq, e.Kind, e.Data, e.At.UnixMilli()); err != nil {
+		return fmt.Errorf("record event %d of job %q: %w", e.Seq, e.JobID, err)
+	}
+	return nil
+}
+
+// JobEvents returns a job's events after seq, in order.
+func (s *Store) JobEvents(id string, after int) ([]JobEvent, error) {
+	rows, err := s.db.Query(`SELECT job_id, seq, kind, data, at FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq`, id, after)
+	if err != nil {
+		return nil, fmt.Errorf("read events of job %q: %w", id, err)
+	}
+	defer rows.Close()
+	var events []JobEvent
+	for rows.Next() {
+		var e JobEvent
+		var at int64
+		if err := rows.Scan(&e.JobID, &e.Seq, &e.Kind, &e.Data, &at); err != nil {
+			return nil, fmt.Errorf("read events of job %q: %w", id, err)
+		}
+		e.At = time.UnixMilli(at)
+		events = append(events, e)
+	}
+	return events, rows.Err()
 }
 
 // RunningJob returns the query in flight for a session, if there is one.
@@ -193,6 +251,9 @@ func (s *Store) Sweep() (int, error) {
 	res, err := s.db.Exec(`DELETE FROM jobs WHERE status != ? AND expires_at <= ?`, Running, s.now().Unix())
 	if err != nil {
 		return 0, fmt.Errorf("sweep jobs: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM job_events WHERE job_id NOT IN (SELECT id FROM jobs)`); err != nil {
+		return 0, fmt.Errorf("sweep job events: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil

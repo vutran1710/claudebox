@@ -10,45 +10,38 @@ import (
 )
 
 func TestTheEnvMapFile(t *testing.T) {
+	const malformed = "stg: [not, a, map\n"
 	cases := []struct {
-		name    string
-		on      string
-		check   func(path string) error
-		wantErr bool
+		on      string // "": no file
+		put     bool   // write an entry instead of loading
+		wantErr bool   // an error naming the file
 	}{
-		{"an absent envars.yaml is an empty map", "", func(path string) error {
-			envs, err := LoadEnvars(path)
-			if err == nil && len(envs) != 0 {
-				t.Errorf("got %v, want an empty map", envs)
-			}
-			return err
-		}, false},
-		{"a malformed one is an error naming the file, not an empty map", "stg: [not, a, map\n", func(path string) error {
-			_, err := LoadEnvars(path)
-			return err
-		}, true},
-		{"a write over a malformed file is refused, the file left for a person to fix", "stg: [not, a, map\n", func(path string) error {
-			err := PutEnvar(path, "prod", map[string]string{"API_URL": "https://api.example.com"})
-			if raw, _ := os.ReadFile(path); string(raw) != "stg: [not, a, map\n" {
-				t.Errorf("the file was rewritten:\n%s", raw)
-			}
-			return err
-		}, true},
+		{"", false, false},
+		{malformed, false, true},
+		// The file is left for a person to fix.
+		{malformed, true, true},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "envars.yaml")
-			if c.on != "" {
-				if err := os.WriteFile(path, []byte(c.on), 0o600); err != nil {
-					t.Fatal(err)
-				}
+		path := filepath.Join(t.TempDir(), "envars.yaml")
+		if c.on != "" {
+			if err := os.WriteFile(path, []byte(c.on), 0o600); err != nil {
+				t.Fatal(err)
 			}
-
-			err := c.check(path)
-
-			if (err != nil) != c.wantErr || (err != nil && !strings.Contains(err.Error(), path)) {
-				t.Errorf("err = %v, want an error naming %s: %v", err, path, c.wantErr)
+		}
+		var err error
+		if c.put {
+			err = PutEnvar(path, "prod", map[string]string{"API_URL": "https://api.example.com"})
+			if raw, _ := os.ReadFile(path); string(raw) != c.on {
+				t.Errorf("put over %q rewrote the file:\n%s", c.on, raw)
 			}
-		})
+		} else {
+			var envs Envars
+			if envs, err = LoadEnvars(path); err == nil && len(envs) != 0 {
+				t.Errorf("load of %q = %v, want an empty map", c.on, envs)
+			}
+		}
+		if (err != nil) != c.wantErr || (err != nil && !strings.Contains(err.Error(), path)) {
+			t.Errorf("on %q, put %v: err = %v, want an error naming the file: %v", c.on, c.put, err, c.wantErr)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,55 +22,6 @@ import (
 
 func textLine(s string) string {
 	return fmt.Sprintf(`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":%q}}}`, s)
-}
-
-const stepLine = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"a.txt"}}]}}`
-
-// narrating writes one line of text, waits for release, then calls a tool,
-// writes more and answers.
-func narrating(release <-chan struct{}) func(context.Context, string, []string, []string, func([]byte)) ([]byte, error) {
-	return func(ctx context.Context, _ string, _ []string, _ []string, line func([]byte)) ([]byte, error) {
-		line([]byte(textLine("Reading")))
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		line([]byte(stepLine))
-		line([]byte(textLine("Done.")))
-		return []byte(result("uuid-q", "Done.", 1)), nil
-	}
-}
-
-// frames reads server-sent events until the stream closes, as "<id> <event>"
-// or "end <status>", with each event's `at`. after, when set, runs once the
-// first frame has arrived.
-func frames(t *testing.T, resp *http.Response, after func()) ([]string, []int64) {
-	t.Helper()
-	var got []string
-	var ats []int64
-	var id, event string
-	scanner := bufio.NewScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "id: "):
-			id = strings.TrimPrefix(line, "id: ")
-		case strings.HasPrefix(line, "event: "):
-			event = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: ") && event == "end":
-			got = append(got, "end "+strings.Trim(strings.TrimPrefix(line, `data: {"status":`), `"}`))
-		case strings.HasPrefix(line, "data: "):
-			got = append(got, id+" "+event)
-			var stamped struct{ At int64 }
-			json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &stamped)
-			ats = append(ats, stamped.At)
-		case line == "" && after != nil && len(got) == 1:
-			after()
-			after = nil
-		}
-	}
-	return got, ats
 }
 
 func TestJobEventsStream(t *testing.T) {
@@ -101,29 +53,35 @@ func TestJobEventsStream(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			release := make(chan struct{})
-			released := false
-			t.Cleanup(func() {
-				if !released {
-					close(release)
+			ch := make(chan struct{})
+			// Claude writes a line of text, waits for release, then calls a tool, writes more and answers.
+			h := answering(t, func(ctx context.Context, _ string, _ []string, _ []string, line func([]byte)) ([]byte, error) {
+				line([]byte(textLine("Reading")))
+				select {
+				case <-ch:
+				case <-ctx.Done():
+					return nil, ctx.Err()
 				}
+				line([]byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"a.txt"}}]}}`))
+				line([]byte(textLine("Done.")))
+				return []byte(result("uuid-q", "Done.", 1)), nil
 			})
-			h := answering(t, narrating(release))
+			release := sync.OnceFunc(func() { close(ch) })
+			t.Cleanup(release)
 			h.headlessSession("q", "uuid-q", 1)
 			srv := httptest.NewServer(h.Handler())
 			t.Cleanup(srv.Close)
-			id, _ := h.json(h.do("POST", "/sessions/q/query", map[string]any{"prompt": "hi", "respond_within": 0}))["job"].(string)
+			id := h.start(t)
 			act := func() {
 				switch tc.act {
 				case "release":
-					close(release)
-					released = true
-					h.settled(id)
+					release()
+					waitFor(t, 5*time.Second, func() bool { job, _ := h.Store.JobByID(id); return job != nil && job.Status != store.Running })
 				case "cancel":
 					h.do("DELETE", "/jobs/"+id, nil)
 				}
 			}
-			h.eventCount(id, 1)
+			waitFor(t, 5*time.Second, func() bool { events, _ := h.Store.JobEvents(id, 0); return len(events) > 0 })
 			if !tc.during {
 				act()
 			}
@@ -150,11 +108,27 @@ func TestJobEventsStream(t *testing.T) {
 			if tc.code != 200 {
 				return
 			}
-			var during func()
-			if tc.during {
-				during = act
+			// Each frame as "<id> <event>" or "end <status>", with each event's `at`.
+			var got []string
+			var ats []int64
+			var frame, event string
+			for scanner := bufio.NewScanner(resp.Body); scanner.Scan(); {
+				switch line := scanner.Text(); {
+				case strings.HasPrefix(line, "id: "):
+					frame = strings.TrimPrefix(line, "id: ")
+				case strings.HasPrefix(line, "event: "):
+					event = strings.TrimPrefix(line, "event: ")
+				case strings.HasPrefix(line, "data: ") && event == "end":
+					got = append(got, "end "+strings.Trim(strings.TrimPrefix(line, `data: {"status":`), `"}`))
+				case strings.HasPrefix(line, "data: "):
+					got = append(got, frame+" "+event)
+					var stamped struct{ At int64 }
+					json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &stamped)
+					ats = append(ats, stamped.At)
+				case line == "" && tc.during && len(got) == 1:
+					act()
+				}
 			}
-			got, ats := frames(t, resp, during)
 			if strings.Join(got, ", ") != strings.Join(tc.want, ", ") {
 				t.Errorf("frames %q, want %q", got, tc.want)
 			}
@@ -163,26 +137,4 @@ func TestJobEventsStream(t *testing.T) {
 			}
 		})
 	}
-}
-
-// settled waits for a job to stop running.
-func (h *harness) settled(id string) {
-	h.t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if job, _ := h.Store.JobByID(id); job != nil && job.Status != store.Running {
-			return
-		}
-	}
-	h.t.Fatalf("job %s never finished", id)
-}
-
-// eventCount waits for a job to have recorded n events.
-func (h *harness) eventCount(id string, n int) {
-	h.t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if events, _ := h.Store.JobEvents(id, 0); len(events) >= n {
-			return
-		}
-	}
-	h.t.Fatalf("job %s never recorded %d events", id, n)
 }

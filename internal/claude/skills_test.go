@@ -32,7 +32,7 @@ func TestASlashCommandIsFoundWhereClaudeCodeKeepsIt(t *testing.T) {
 			root := t.TempDir()
 			home, dir := filepath.Join(root, "home"), filepath.Join(root, "dir")
 			if c.write != "" {
-				write(t, filepath.Join(root, c.write))
+				write(t, filepath.Join(root, c.write), "x")
 			}
 			if got := Installed(home, dir, c.ref); got != c.found {
 				t.Errorf("Installed(%q) = %v, want %v", c.ref, got, c.found)
@@ -61,15 +61,11 @@ func TestAPluginSkillIsFoundThroughTheManifest(t *testing.T) {
 			home, dir := filepath.Join(root, "home"), filepath.Join(root, "dir")
 			installed := filepath.Join(root, "plugins", "helper", "1.0.0")
 			if c.manifest {
-				write(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"))
-				body := `{"version":2,"plugins":{"helper@a-marketplace":[{"installPath":` +
-					`"` + installed + `"}]}}`
-				if err := os.WriteFile(filepath.Join(home, ".claude", "plugins", "installed_plugins.json"), []byte(body), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				write(t, filepath.Join(home, ".claude", "plugins", "installed_plugins.json"),
+					`{"version":2,"plugins":{"helper@a-marketplace":[{"installPath":"`+installed+`"}]}}`)
 			}
 			if c.skill {
-				write(t, filepath.Join(installed, "skills", "fix", "SKILL.md"))
+				write(t, filepath.Join(installed, "skills", "fix", "SKILL.md"), "x")
 			}
 			if got := Installed(home, dir, c.ref); got != c.found {
 				t.Errorf("Installed(%q) = %v, want %v", c.ref, got, c.found)
@@ -79,12 +75,12 @@ func TestAPluginSkillIsFoundThroughTheManifest(t *testing.T) {
 }
 
 // write creates a file and the directories above it.
-func write(t *testing.T, path string) {
+func write(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

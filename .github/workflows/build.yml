@@ -52,3 +52,21 @@ jobs:
               echo "  ok $os/$arch"
             done
           done
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The tmux and cbx tests drive a real tmux, and skip without one. The
+      # end-to-end tests need a signed-in Claude Code, which a runner has not,
+      # so they skip here and run on a box.
+      - name: Install tmux
+        run: sudo apt-get update -q && sudo apt-get install -yq tmux
+
+      - name: Test
+        run: go test -race -count=1 ./...
